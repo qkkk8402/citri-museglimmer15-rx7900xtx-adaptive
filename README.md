@@ -50,6 +50,24 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 | CPUS | 2-5 | taskset に渡す利用可能なCPU番号 |
 | CONTEXT_SIZE | 131072 | 最大コンテキスト。大きくするとVRAM不足の可能性あり |
 
+## pi-comfy-handoff と併用する
+
+Node.js 22.19 以上で、通常の起動コマンドに次のオプションを付けます。
+
+```bash
+./serve.sh --no-models-autoload
+```
+
+別の端末で [pi-comfy-handoff](https://github.com/qkkk8402/pi-comfy-handoff) のディレクトリからビルド済みのマネージャーを起動します。
+
+```bash
+npm run manager -- --llm-backend llama.cpp --llama-url http://127.0.0.1:18653
+```
+
+Pi の OpenAI 互換 Base URL は同一ホストなら `http://127.0.0.1:8090/llama/v1`、モデル ID は `muse-glimmer-1.5-30b` です。ComfyUI の既定接続先は `http://127.0.0.1:8188` です。
+
+起動時は単一モデル用のルーターだけが待機します。初回推論時にマネージャーが明示的にロードします。待機中に Citri へ直接推論を送ると HTTP 503 を返します。ロードと解放の受付は非同期です。`GET /models` の `data[0].status.value` で状態を確認できます。解放時には推論プロセスを終了するため、KV キャッシュも消えます。再ロード時も同じ画像入力・コンテキスト設定が適用されます。
+
 ## 画像入力（mmproj）
 
 モデルと同じディレクトリに `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf` を置いて起動します。既定のコンテキストは画像を含めて131,072トークンです。既にビルド済みなら、この画像対応のための再ビルドは不要です。

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 start_dir=$PWD
+if [[ ${1:-} == --no-models-autoload ]]; then
+    exec node "$(dirname "$0")/router.mjs"
+fi
 cd "$(dirname "$0")"
 source portable-env.sh
 weights="${WEIGHTS_DIR:-$PWD/models}"

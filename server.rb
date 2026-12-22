@@ -60,8 +60,9 @@ class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
   end
 end
 
-port = Integer(ENV.fetch('PORT'))
-abort 'expected an unprivileged port' unless (1024..65535).cover?(port)
+managed = ENV['CITRI_MANAGED'] == '1'
+port = managed ? 0 : Integer(ENV.fetch('PORT'))
+abort 'expected an unprivileged port' unless managed || (1024..65535).cover?(port)
 vision = VisionConfig.configure(ARGV.fetch(0))
 backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
 warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'
@@ -71,6 +72,9 @@ engine = LocalGlimmer.new(model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
 begin
   Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: 8) do |server|
     %w[TERM INT].each { |sig| trap(sig) { server.shutdown } }
+    if managed
+      IO.open(3, 'w') { |io| io.puts(server.config[:Port]) }
+    end
   end
 ensure
   engine.close
