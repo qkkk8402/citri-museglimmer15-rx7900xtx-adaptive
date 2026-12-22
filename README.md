@@ -122,7 +122,14 @@ GPU で未キャッシュの画像を処理する際は、入力用の一時領�
   --control-vector-layer-range 1 51
 ```
 
-ルーターを使う場合は先頭に `--no-models-autoload` を付けます。
+[pi-comfy-handoff と併用](#pi-comfy-handoff-と併用する)する場合は、次のようにルーターだけを起動できます。
+
+```bash
+./serve.sh --cvec-mode project --no-models-autoload
+```
+
+`--no-models-autoload` は先頭にも指定できます。モデルと制御ベクトルは `POST /models/load` で読み込み、`POST /models/unload` で解放します。再ロード時も起動時に指定したファイル、強度、層範囲が適用されます。どちらの POST も JSON 本文に `{"model":"muse-glimmer-1.5-30b"}` を指定します。
+
 Citri の Vulkan 推論でターゲットの各指定層の出力に
 `h -= scale * dot(h, v) * v` を適用します。投影は `muse_norm_scalar` の融合カーネル内で
 branch 加算と次の attention norm の量子化作業の間に実行されるため、層ごとの追加ディスパッチは

@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 start_dir=$PWD
-if [[ ${1:-} == --no-models-autoload ]]; then
-    exec node "$(dirname "$0")/router.mjs" "${@:2}"
+# Consume the router flag once. Forward the remaining arguments unchanged
+# on every load, without starting a second router in the managed process.
+router=0
+backend_args=()
+for arg in "$@"; do
+    if [[ $arg == --no-models-autoload ]]; then
+        if (( router )); then
+            echo 'Duplicate --no-models-autoload' >&2
+            exit 2
+        fi
+        router=1
+    else
+        backend_args+=("$arg")
+    fi
+done
+if (( router )); then
+    exec node "$(dirname "$0")/router.mjs" "${backend_args[@]}"
 fi
 cd "$(dirname "$0")"
 source portable-env.sh

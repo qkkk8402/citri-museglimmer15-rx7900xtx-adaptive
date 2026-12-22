@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+bash test-router.sh
 source portable-env.sh
 export TMPDIR="$PWD/work/tmp" CITRI_XTX_TAILS=1 CITRI_XTX_SPV="$PWD/build/optimized"
 for file in build/optimized/*.spv; do spirv-val --target-env vulkan1.3 "$file"; done
