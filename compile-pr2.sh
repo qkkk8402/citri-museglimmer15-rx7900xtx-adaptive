@@ -10,7 +10,9 @@ cmake -S ext/citri/engine/museglimmer15/rx7900xtx -B build/citri-native \
     -DCITRI_SHADERC_ROOT="$sysroot" -DRUBY_DLEXT=so -DVulkan_INCLUDE_DIR="$sysroot/usr/include" \
     -DVulkan_LIBRARY="$(ldconfig -p | awk '/libvulkan.so.1 .*x86-64/ && !found {print $NF; found=1}')"
 cmake --build build/citri-native -j "${JOBS:-6}" --target citri_museglimmer15_rx7900xtx
-make -f ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk -j "${JOBS:-6}" all
+# Archives retain old mtimes. Rebuild these shaders even after a rollback
+# from a build containing the former engine-side control vector patch.
+make -W shaders/decode.comp -W shaders/muse_norm_scalar.comp -f ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk -j "${JOBS:-6}" all
 for shader in build/*.spv; do spirv-val --target-env vulkan1.3 "$shader"; done
 ruby3.3 --disable-gems -Ilib -I../core -I../deps/lib -rrack -rrackup -rwebrick \
     -rcitri/engine/museglimmer15/rx7900xtx -e 'puts Citri::Engine::MuseGlimmer15::RX7900XTX'

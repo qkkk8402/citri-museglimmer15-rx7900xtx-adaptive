@@ -12,14 +12,33 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     def run
       saved = ENV['CITRI_NORM_ADD']
       saved_path = ENV['CITRI_CVEC']
+      saved_scale = ENV['CITRI_CVEC_SCALE']
       ENV.delete('CITRI_NORM_ADD')
+
+      ENV.delete('CITRI_CVEC')
+      ControlVector.install([], @directory)
+      raise 'unexpected default projection' if MuseGlimmer.ancestors.include?(ControlVector)
+
+      ENV['CITRI_CVEC'] = ''
+      ENV['CITRI_CVEC_SCALE'] = '0.5'
+      ControlVector.install([], @directory)
+      raise 'empty environment path enabled projection' if MuseGlimmer.ancestors.include?(ControlVector)
+
       ENV['CITRI_CVEC'] = @path
-      # Use a separate model because the engine caches vectors on the model.
-      legacy = GGUF.new(File.join(@directory, 'Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf'))
-      graph = MuseVerifierGraph.new(legacy, 0...4, 131072, batch: 512)
-      raise 'environment projection missing' unless graph.instance_variable_get(:@cvec_offsets).key?(1)
+      ENV['CITRI_CVEC_SCALE'] = '0'
+      ControlVector.install([], @directory)
+      raise 'zero environment scale enabled projection' if MuseGlimmer.ancestors.include?(ControlVector)
+
+      ENV['CITRI_CVEC_SCALE'] = '0.5'
+      ControlVector.install([], @directory)
+      verify_group(0...4, [1, 2, 3], 0.5)
+
+      invalid_path = File.join(@path, 'missing.gguf')
+      ENV['CITRI_CVEC'] = invalid_path
       ControlVector.install(%w[--cvec-mode project], @directory)
-      raise 'CLI must override environment projection' unless ENV['CITRI_CVEC'] == ''
+      unless ENV['CITRI_CVEC'] == invalid_path && ENV['CITRI_CVEC_SCALE'] == '0.5'
+        raise 'CLI changed environment projection settings'
+      end
       (0...52).step(4) do |start|
         layers = start...start+4
         verify_group(layers, layers.to_a - [0], 1.0)
@@ -39,6 +58,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       puts 'Control vector layer mapping, GGUF payload, range and fallback verified'
     ensure
       ENV['CITRI_CVEC'] = saved_path
+      ENV['CITRI_CVEC_SCALE'] = saved_scale
       ENV['CITRI_NORM_ADD'] = saved
     end
 

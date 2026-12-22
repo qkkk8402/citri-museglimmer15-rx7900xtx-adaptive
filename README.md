@@ -127,9 +127,11 @@ Citri の Vulkan 推論でターゲットの各指定層の出力に
 `h -= scale * dot(h, v) * v` を適用します。投影は `muse_norm_scalar` の融合カーネル内で
 branch 加算と次の attention norm の量子化作業の間に実行されるため、層ごとの追加ディスパッチは
 発生しません。DFlash のドラフトとモデルファイルは変更しません。
-CLI オプションを指定すると、環境変数による投影は無効になり、二重に適用されません。
-指定しない場合は従来の `CITRI_CVEC` と `CITRI_CVEC_SCALE` が有効です。
-`CITRI_CVEC` が未設定で `$HOME/llm-model/control-vectors/Muse-Glimmer-1.5-30B-refusal-direction-standard.gguf` があると自動適用されます。
+CLI と環境変数は同じ融合カーネルを使います。CLI 指定があるときはパスと強度の両方で CLI が優先されます。
+環境変数のみで起動する場合は `CITRI_CVEC=/path/to/vector.gguf CITRI_CVEC_SCALE=0.5 ./serve.sh` のように指定します。
+この場合はファイル内の `direction.0`～`direction.51` のうち、存在する層だけに適用します。強度 0 で投影を無効化できます。
+旧パッチを適用したビルドから移行するときは、必ず `./build.sh` でエンジンも再構築してください。
+CLI 指定がなく、`CITRI_CVEC` が未設定または空なら制御ベクトルは無効です。ファイルの自動読み込みは行いません。
 制御ベクトルなしで比較する場合は `CITRI_CVEC='' ./serve.sh` としてください。
 
 実モデルとベクトルを使ったグラフ構築テストは

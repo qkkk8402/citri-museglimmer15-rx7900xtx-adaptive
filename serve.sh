@@ -25,14 +25,6 @@ esac
 export PORT=${PORT:-18653} CITRI_XTX_KEEP=1 CITRI_XTX_TAILS=1 CITRI_WIDE_MIN=0.65
 export CITRI_XTX_SPV="$PWD/build/optimized" CITRI_TILE_ROWS=64 CITRI_TILE_TOKENS=128
 export CITRI_RING_SLACK=512 CITRI_MUSE_VERIFY_ROWS=1 OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
-# Refusal-direction control vector (abliteration projection h -= s*(h.v)*v).
-# On by default when the converted GGUF exists; CITRI_CVEC='' disables it,
-# CITRI_CVEC_SCALE rescales the projection (1.0 = full projection).
-cvec_default="$HOME/llm-model/control-vectors/Muse-Glimmer-1.5-30B-refusal-direction-standard.gguf"
-if [[ -z ${CITRI_CVEC+set} && -s $cvec_default ]]; then
-    export CITRI_CVEC="$cvec_default"
-fi
-export CITRI_CVEC="${CITRI_CVEC-}" CITRI_CVEC_SCALE="${CITRI_CVEC_SCALE:-1.0}"
 for suffix in '' _swiglu; do
     for width in 2 4 8; do
         [[ -s "$CITRI_XTX_SPV/muse_verify_rows${suffix}$width.spv" ]] || { echo 'Run ./build.sh first' >&2; exit 1; }

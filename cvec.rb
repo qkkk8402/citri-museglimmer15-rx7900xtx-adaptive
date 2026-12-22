@@ -6,13 +6,18 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     FILE = 'Muse-Glimmer-1.5-30B-refusal-direction.gguf'
 
     def self.install(args, directory)
-      return if args.empty?
-      # Explicit CLI options override the engine's environment-based path,
-      # including when the requested scale is zero.
-      ENV['CITRI_CVEC'] = ''
+      # Explicit options always take precedence over the environment.
+      from_env = args.empty?
       first, last = 1, 51
-      path, scale = File.join(directory, FILE), 1.0
-      mode = nil
+      if from_env
+        path = ENV['CITRI_CVEC']
+        return if path.nil? || path.empty?
+        scale = Float(ENV.fetch('CITRI_CVEC_SCALE', '1.0'))
+        mode = 'project'
+      else
+        path, scale = File.join(directory, FILE), 1.0
+        mode = nil
+      end
       until args.empty?
         case flag = args.shift
         when '--cvec-mode' then mode = args.shift
@@ -28,11 +33,20 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       raise 'expected --cvec-mode project' unless mode == 'project'
       raise 'expected layers 1..51' unless 1 <= first && first <= last && last <= 51
       raise 'invalid scale' unless [scale].pack('e').unpack1('e').finite?
+      return if scale.zero?
       gguf = GGUF.new(path)
-      raise 'expected controlvector GGUF' unless gguf.metadata['general.architecture'] == 'controlvector'
+      if from_env
+        # Converted GGUFs may contain only selected directions, including layer 0.
+        layers = gguf.tensors.keys.filter_map { |key| Integer($1, 10) if /\Adirection\.(\d+)\z/ =~ key }.sort
+        raise 'no direction tensors' if layers.empty?
+        raise 'expected layers 0..51' unless layers.last <= 51
+      else
+        raise 'expected controlvector GGUF' unless gguf.metadata['general.architecture'] == 'controlvector'
+        layers = first..last
+      end
       vectors = {}
       File.open(path, 'rb') do |io|
-        (first..last).each do |layer|
+        layers.each do |layer|
           t = gguf.tensors.fetch("direction.#{layer}")
           raise "invalid #{t.name}" unless t.type == 'F32' && t.dims == [6656]
           data = io.pread(6656*4, t.offset)
@@ -41,7 +55,6 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
           vectors[layer] = data + [scale].pack('e')
         end
       end
-      return if scale.zero?
       %w[project project_prompt].each do |name|
         raise 'Run bash build-cvec.sh first' unless File.size?(shader(name))
       end
@@ -53,7 +66,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       Chat.singleton_class.prepend(IndexedSpecials) unless ENV['CITRI_INDEX_SPECIALS'] == '0'
       MusePromptCache.prepend(AgentPrefix) unless ENV['CITRI_AGENT_PREFIX'] == '0'
       ENV['CITRI_AGENT_TAIL16'] ||= '1'
-      warn "Control vector project #{path} scale=#{scale} layers=#{first}..#{last}"
+      warn "Control vector project #{path} scale=#{scale} layers=#{layers.first}..#{layers.last} (#{vectors.size} directions)"
     end
 
     def self.shader(name) = File.join(__dir__, 'build/optimized', "#{name}.spv")
