@@ -63,6 +63,8 @@ end
 managed = ENV['CITRI_MANAGED'] == '1'
 port = managed ? 0 : Integer(ENV.fetch('PORT'))
 abort 'expected an unprivileged port' unless managed || (1024..65535).cover?(port)
+require_relative "cvec"
+LocalGlimmer::ControlVector.install(ARGV.drop(2), File.dirname(ARGV.first))
 vision = VisionConfig.configure(ARGV.fetch(0))
 backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
 warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'

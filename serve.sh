@@ -2,7 +2,7 @@
 set -euo pipefail
 start_dir=$PWD
 if [[ ${1:-} == --no-models-autoload ]]; then
-    exec node "$(dirname "$0")/router.mjs"
+    exec node "$(dirname "$0")/router.mjs" "${@:2}"
 fi
 cd "$(dirname "$0")"
 source portable-env.sh
@@ -32,4 +32,4 @@ for suffix in '' _swiglu; do
 done
 mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp"
-exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server.rb "$target" "$draft"
+exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server.rb "$target" "$draft" "$@"

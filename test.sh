@@ -10,5 +10,6 @@ for mode in engine adaptive; do
     "${args[@]}" test-tails.rb
     "${args[@]}" -I"${minitest[0]}" test-vision.rb
     if [[ $mode == adaptive ]]; then "${args[@]}" test-adaptive.rb; fi
+    if [[ $mode == adaptive && ${TEST_CVEC:-0} == 1 ]]; then "${args[@]}" test-cvec.rb; fi
 done
 ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" -e 'Dir["build/engine/test/*_test.rb"].each { |f| require_relative f }'

@@ -19,3 +19,4 @@ for width in 2 4 8; do
         spirv-val --target-env vulkan1.3 "$file"
     done
 done
+bash build-cvec.sh

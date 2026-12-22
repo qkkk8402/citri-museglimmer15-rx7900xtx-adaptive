@@ -23,7 +23,7 @@ function stop() {
 function load() {
   if (child) return;
   status = { value: 'loading' };
-  const proc = child = spawn('bash', [fileURLToPath(new URL('serve.sh', import.meta.url))], {
+  const proc = child = spawn('bash', [fileURLToPath(new URL('serve.sh', import.meta.url)), ...process.argv.slice(2)], {
     env: { ...process.env, CITRI_MANAGED: '1' },
     stdio: ['ignore', 'inherit', 'inherit', 'pipe'],
   });

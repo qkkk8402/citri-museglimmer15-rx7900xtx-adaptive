@@ -1,0 +1,51 @@
+--- a/norm_scalar.comp
++++ b/norm_scalar.comp
+@@ -22,9 +22,11 @@
+ // residual stream out, or 0; norm_weight: the next norm's weight, or 0 for
+ // none; qx: the Q8 out; post_eps, eps: the two norms' epsilons as float
+ // bits (eps 0: no norm); width: a multiple of 32, at most 8,192.
++// control: a row of width floats followed by its fp32 scale, projected out
++// of the new residual stream before the next norm's statistics, or 0.
+ // Prompt rows (verification windows, the drafter's block): workgroup row y
+ // is token row y, and the token-local operands advance by their strides.
+-layout(push_constant) uniform Params { uint branch,branch_weight,residual,sum,norm_weight,qx,post_eps,eps,width,
++layout(push_constant) uniform Params { uint branch,branch_weight,residual,sum,norm_weight,qx,post_eps,eps,width,control,
+     branch_stride,residual_stride,sum_stride,qx_stride; } p;
+ uint branch, residual, sum, qx;
+ #ifndef MAX_PARTS
+@@ -32,6 +34,7 @@
+ #endif
+ #define MAX_BLOCKS 256
+ shared float block_sum[MAX_BLOCKS], block_peak[MAX_BLOCKS];
++shared float control_sum[16];
+ 
+ float readf(uint at) { return uintBitsToFloat(w[at]); }
+ // Round to FP16 precision with ties to even, as decode.comp's half_rtne.
+@@ -98,6 +101,27 @@
+         float y=x[k];
+         if(p.branch!=0) y+=v[k]*inv;
+         v[k]=y;
++    }
++    if(p.control!=0) {
++        float local=0;
++        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
++            uint at=1024*k+tid;
++            if(at<p.width) local+=v[k]*readf(p.control+at);
++        }
++        float wave=subgroupAdd(local);
++        if((tid&63u)==0) control_sum[tid>>6]=wave;
++        barrier();
++        float dot=0;
++        [[unroll]] for(uint w=0;w<16;w++) dot+=control_sum[w];
++        float coefficient=dot*readf(p.control+p.width);
++        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
++            uint at=1024*k+tid;
++            if(at<p.width) v[k]-=coefficient*readf(p.control+at);
++        }
++    }
++    [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
++        uint at=1024*k+tid;
++        float y=v[k];
+         float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*norm_weight(min(1024*k+tid,p.width-1))),32);
+         if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
+     }

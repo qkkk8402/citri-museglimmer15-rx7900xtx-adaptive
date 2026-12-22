@@ -102,3 +102,44 @@ GPU で未キャッシュの画像を処理する際は、入力用の一時領�
 - Kazuho Oku 氏の [Citri エンジン PR #2](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/2) と [Citri コア](https://github.com/kazuho/citri/tree/1d173e9e1e47577c7782370d8f8edb7be8b0e36a) — [MIT](licenses/citri.txt)
 - [7900-xtx の Muse Glimmer 実装](https://github.com/jarojarojaro-jaro/7900-xtx/tree/a6cbbd9ce230d0bc8e4181f90096a4bde78be1c6/muse-glimmer-1.5-30b/citri) の Unsloth 互換パッチと API アダプタを利用・改変 — [MIT](licenses/7900-xtx.txt)
 - [llama.cpp](https://github.com/kazuho/llama.cpp/tree/385e30ae52aa22bfaa56e6f10773e60801e3027b) — [MIT](licenses/llama.cpp.txt)
+
+## Muse Glimmer 1.5 の制御ベクトル
+
+[配布元](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) の
+`Muse-Glimmer-1.5-30B-refusal-direction.gguf` をモデルと同じディレクトリに置きます。
+以前のビルドを使う場合は一度だけ `bash build-cvec.sh` を実行します。
+
+```bash
+./serve.sh --cvec-mode project
+```
+
+既定の強度は 1.0、適用範囲は 1～51（両端を含む）です。任意のパスと強度も指定できます。
+相対パスは serve.sh のあるディレクトリを基準にします。
+
+```bash
+./serve.sh --cvec-mode project \
+  --control-vector-scaled /path/to/Muse-Glimmer-1.5-30B-refusal-direction.gguf:0.8 \
+  --control-vector-layer-range 1 51
+```
+
+ルーターを使う場合は先頭に `--no-models-autoload` を付けます。
+Citri の Vulkan 推論でターゲットの各指定層の出力に
+`h -= scale * dot(h, v) * v` を適用します。投影は `muse_norm_scalar` の融合カーネル内で
+branch 加算と次の attention norm の量子化作業の間に実行されるため、層ごとの追加ディスパッチは
+発生しません。DFlash のドラフトとモデルファイルは変更しません。
+オプションを省くと無効です。実モデルとベクトルを使ったグラフ構築テストは
+`TEST_CVEC=1 ./test.sh` で実行できます。モデルの場所は `WEIGHTS_DIR` で指定できます。
+
+最適化の実装:
+
+- [cvec-norm.patch](cvec-norm.patch) は `muse_norm_scalar` に control vector 用パラメータと
+  workgroup 内の dot product・残差更新を追加します。[build-cvec.sh](build-cvec.sh) が
+  `build/optimized/muse_norm_scalar_project.spv` と、融合が無効な場合のフォールバック用
+  `project.spv` / `project_prompt.spv` を生成します。`optimize.sh` からも実行されます。
+- [cvec.rb](cvec.rb) は stock の FFN branch 繰り越しと 4 演算融合を維持したまま、層 `L` の
+  ベクトルを次の層 `L+1` の attn norm 融合 unit に渡します。group 末尾の層
+  （3, 7, …, 51）は `add_normalized` の融合 unit 内で投影します。
+- 制御ベクトルの arena 予約は 4 words（16 バイト）単位に切り上げ、後続の weight・
+  活性化バッファのアラインメントを崩しません。投影を融合できない場合
+  （`CITRI_NORM_ADD=0` など）は従来の standalone `op43` 経路にフォールバックします。
+- 3 回反復した性能・合格率の比較は [RESULTS.md](RESULTS.md) を参照してください。
