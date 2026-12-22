@@ -1,3 +1,6 @@
+require_relative 'prefix'
+require_relative 'token-cache'
+require_relative 'greedy'
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   module ControlVector
     FILE = 'Muse-Glimmer-1.5-30B-refusal-direction.gguf'
@@ -42,6 +45,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       raise 'Run bash build-cvec.sh first' unless File.size?(File.join(__dir__, 'build/optimized/muse_norm_scalar_project.spv'))
       @vectors = vectors
       MuseGlimmer.prepend(self)
+      DFlash2.singleton_class.prepend(GreedyProposals) unless ENV['CITRI_FAST_GREEDY'] == '0'
+      Vocab.singleton_class.prepend(CachedTokens) unless ENV['CITRI_PIECE_CACHE'] == '0'
+      Chat.singleton_class.prepend(IndexedSpecials) unless ENV['CITRI_INDEX_SPECIALS'] == '0'
+      MusePromptCache.prepend(AgentPrefix) unless ENV['CITRI_AGENT_PREFIX'] == '0'
+      ENV['CITRI_AGENT_TAIL16'] ||= '1'
       warn "Control vector project #{path} scale=#{scale} layers=#{first}..#{last}"
     end
 

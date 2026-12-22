@@ -24,3 +24,18 @@ probe=TailProbe.new(256)
 probe.prefill(Array.new(257,1),tails:true)
 raise unless probe.calls == [[1,256],[0,1]]
 puts '9 prefill boundary checks passed'
+
+if TailProbe.const_get(:TAIL_BATCH) == 64 &&
+   Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifierGraph::WIDTH_MODES.key?(16)
+  modes = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifierGraph::WIDTH_MODES
+  [8, 16].each do |width|
+    ENV['CITRI_AGENT_TAIL16'] = width == 16 ? '1' : '0'
+    (1..63).each do |n|
+      probe = TailProbe.new(512)
+      probe.prefill(Array.new(n, 1), tails: true)
+      expected = Array.new(n).each_slice(width).map { |chunk| [modes.fetch(chunk.size, 0), chunk.size] }
+      raise "tail #{n}, width #{width}" unless probe.calls == expected
+    end
+  end
+  puts '126 short prefill checks passed'
+end

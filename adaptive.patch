@@ -29,7 +29,17 @@
      end
  
      def initialize(model, layers, capacity, taps: [], **kwargs)
-@@ -278,7 +278,7 @@
+@@ -231,7 +231,8 @@
+       while offset < ids.size
+         rest = ids.size-offset
+         batched = !tails || rest >= TAIL_BATCH
+-        n = [rest, batched ? @batch : 8].min
++        tail_width = ENV['CITRI_AGENT_TAIL16'] == '1' ? 16 : 8
++        n = [rest, batched ? @batch : tail_width].min
+         slice = ids.slice(offset, n)
+         if batched
+           width = MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
+@@ -278,7 +279,7 @@
      # Rows describe the distribution after each input (anchor first).
      def verify(ids)
        set_tail_resident(false)
