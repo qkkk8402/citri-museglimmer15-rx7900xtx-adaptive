@@ -1,0 +1,281 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+index a8163b4..8a64d5a 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+@@ -32,6 +32,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       @zero = []
+       @kv_layout = []
+       @checkpoints = {}
++      prepare_control_vectors(layers, logits) if @cvec_supported
+       @emb = meta('embedding_length')
+       @eps = bits(meta('attention.layer_norm_rms_epsilon'))
+       @capacity = capacity
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index cb71747..6e8e3e5 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -39,6 +39,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     def initialize(model, layers, *args, batch: 1, candidates: 0, sampling: nil, **kwargs)
+       raise ArgumentError, "prompt batches must be at most #{RING_SLACK} tokens" if batch > RING_SLACK
++      @cvec_supported = true
+       @last_layer = layers.to_a.last
+       @candidates, @sampling = candidates, sampling
+       @norm_units = []
+@@ -125,6 +126,54 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         meta(META_DEFAULTS[key])
+       end
+     end
++
++    # Control vectors (abliteration-style refusal directions, enabled by
++    # CITRI_CVEC=<gguf>): a file of per-layer F32 unit directions named
++    # direction.<N>. The input norm of layer N+1, and the output norm,
++    # subtract the direction from the residual before normalizing:
++    # h -= s*(h*v)*v with s=CITRI_CVEC_SCALE (default 1.0). The file loads
++    # once per model; each graph reserves its own copy so regions stay
++    # self-contained. The drafter and vision graphs never see these hooks.
++    def control_vectors(model)
++      return model.instance_variable_get(:@control_vectors) if model.instance_variable_defined?(:@control_vectors)
++      path = ENV['CITRI_CVEC']
++      return [0.0, {}] if path.nil? || path.empty?
++      scale = Float(ENV.fetch('CITRI_CVEC_SCALE', '1.0'))
++      width = model.metadata.fetch('muse-glimmer.embedding_length')
++      gguf = GGUF.new(path)
++      vectors = {}
++      File.open(path, 'rb') do |io|
++        gguf.tensors.each_value do |t|
++          next unless /\Adirection\.(\d+)\z/ =~ t.name
++          raise "#{t.name}: expected F32 [#{width}], got #{t.type} #{t.dims}" unless t.type == 'F32' && t.dims == [width]
++          io.seek(t.offset)
++          data = io.read(4 * width)
++          raise "#{t.name}: truncated data" unless data && data.bytesize == 4 * width
++          vectors[n.to_i] = data
++        end
++      end
++      count = model.metadata.fetch('muse-glimmer.block_count')
++      raise "#{path}: no direction tensors" if vectors.empty?
++      bad = vectors.keys.grep_v(0...count)
++      raise "#{path}: directions outside 0...#{count}: #{bad}" if bad.any?
++      model.instance_variable_set(:@control_vectors, [scale, vectors].freeze)
++    end
++    def prepare_control_vectors(layers, logits)
++      scale, vectors = control_vectors(@model)
++      @cvec_scale = bits(scale)
++      needed = layers.to_a.filter_map { |layer| layer - 1 if layer.positive? && vectors.key?(layer - 1) }
++      count = @model.metadata.fetch('muse-glimmer.block_count')
++      needed << count - 1 if logits && vectors.key?(count - 1)
++      @cvec_offsets = needed.uniq.sort.to_h { |n| [n, [reserve(meta('embedding_length')), vectors[n]]] }
++    end
++    def cvec_direction(name)
++      return nil unless @cvec_offsets
++      n = case name
++          when 'attn_norm' then @layer - 1
++          when 'output_norm' then @model.metadata.fetch('muse-glimmer.block_count') - 1
++          end
++      n && @cvec_offsets&.[](n)&.first
++    end
+     def input_width = @emb
+     def extra_inputs = @penalty_input ? [[@penalty_input, Sampling::HISTORY]] : []
+ 
+@@ -170,7 +219,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # Op 10 reads the residual, the weighted branch and the branch's RMS
+     # factor; the head ops read and write their own rows.
+     HEAD_FIELDS = { 10 => [1,2,3,4], 11 => [1,2,3,6], 23 => [1], 24 => [1,2,4,6], 26 => [1,2,3,4,6], 27 => [1,2,3,5,6], 35 => [1,2,3,4,6], 36 => [1,2,3,5,6], 34 => [1,2,3,5,6], 30 => [1,2], 31 => [1,2,3,5,10], 33 => [1,2,3,5,6,10],
+-                    28 => [1,3], 29 => [1,3], 32 => [1,2], 42 => [1,2] }.freeze
++                    28 => [1,3], 29 => [1,3], 32 => [1,2], 42 => [1,2], 43 => [1] }.freeze
+     def token_fields(op) = HEAD_FIELDS.fetch(op) { super }
+ 
+     # Attention advances q, the partials and the position.
+@@ -531,6 +580,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     def upload_extra_parameters(arena)
+       arena[@ones*4, @emb*4] = [1.0].pack('e') * @emb if @ones
++      @cvec_offsets&.each do |_n, (offset, bytes)|
++        arena[offset*4, bytes.bytesize] = bytes
++      end
+     end
+ 
+     # A branch normalized with its weight for the residual stream: block sums
+@@ -553,23 +605,40 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     def input_norm(x, branch, name)
+       raise ArgumentError, "quantized widths must be multiples of 256, not #{@emb}" unless (@emb % 256).zero?
+       blocks = @emb / 32
+-      h = branch ? alloc(@emb) : 0
++      dir = cvec_direction(name)
++      h = branch || dir ? alloc(@emb) : 0
+       stats, qx = alloc(2 * blocks), alloc(10 * blocks)
+       b, factor = branch || [0, 0]
+       norm_weight = weight(name + '.weight').first
+       record(0, @emb / 256, 26, x, b, factor, h, norm_weight, stats)
+-      record(0, @emb / 256, 33, x, b, factor, norm_weight, stats, qx, blocks, @eps, @emb, alloc(2))
++      if dir
++        # Project the control direction out of the residual before normalizing:
++        # h -= s*(h*v)*v (op 43), then norm and quantize the projected sum.
++        # The standalone ops cover unfused schedules; the fused norm kernel
++        # (muse_norm_scalar direction parameter) does the same work in place.
++        record(0, 1, 43, h, dir, @cvec_scale, @emb)
++        stats = alloc(2 * blocks)
++        record(0, @emb / 256, 26, h, 0, 0, 0, 0, stats)
++        record(0, @emb / 256, 33, h, 0, 0, norm_weight, stats, qx, blocks, @eps, @emb, alloc(2))
++      else
++        record(0, @emb / 256, 33, x, b, factor, norm_weight, stats, qx, blocks, @eps, @emb, alloc(2))
++      end
+       @quantized[qx] = qx
+-      # Decode runs the branch norm, the residual addition and quantization
+-      # as one workgroup (muse_norm_scalar) when its four ops are consecutive
+-      # in this graph.
++      cvec = dir && [dir, @cvec_scale]
++      # Decode runs the branch norm, the residual addition, the optional
++      # control projection and quantization as one workgroup (muse_norm_scalar)
++      # when its ops are consecutive in this graph.
+       first, branch_x, branch_weight = @branch_ops[b] if branch
+-      if first && @dispatches[-4].equal?(first) && @emb <= NORM_UNIT_WIDTH
+-        @norm_units << [first, @dispatches.last, 4, [branch_x, branch_weight, x, h, norm_weight, qx, bits(POST_NORM_EPS), @eps, @emb]]
++      if first && @dispatches[-(dir ? 6 : 4)].equal?(first) && @emb <= NORM_UNIT_WIDTH
++        @norm_units << [first, @dispatches.last, dir ? 6 : 4, [branch_x, branch_weight, x, h, norm_weight, qx, bits(POST_NORM_EPS), @eps, @emb], cvec]
+       elsif !branch && @emb <= NORM_UNIT_WIDTH && ENV["CITRI_NORM_NOBRANCH"] != "0"
+-        @norm_units << [@dispatches[-2], @dispatches.last, 2, [0, 0, x, 0, norm_weight, qx, 0, @eps, @emb]]
++        if dir
++          @norm_units << [@dispatches[-4], @dispatches.last, 4, [0, 0, x, h, norm_weight, qx, 0, @eps, @emb], cvec]
++        else
++          @norm_units << [@dispatches[-2], @dispatches.last, 2, [0, 0, x, 0, norm_weight, qx, 0, @eps, @emb], nil]
++        end
+       end
+-      [branch ? h : x, qx]
++      [branch || dir ? h : x, qx]
+     end
+ 
+     # The widest row muse_norm_scalar handles.
+@@ -581,12 +650,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # dispatches with one workgroup row per token row.
+     def fuse_norm_units(ops, resolve = nil, rows: 1)
+       return ops if @norm_units.empty?
+-      starts = @norm_units.to_h { |first, last, count, params| [first.object_id, [last, count, params]] }
++      starts = @norm_units.to_h { |first, last, count, params, cvec| [first.object_id, [last, count, params, cvec]] }
+       kernel = prompt_kernel('muse_norm_scalar')
+       result = []
+       i = 0
+       while i < ops.size
+-        last, count, params = starts[ops[i].object_id]
++        last, count, params, cvec = starts[ops[i].object_id]
+         unless last
+           result << ops[i]
+           i += 1
+@@ -595,11 +664,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         raise 'norm unit ops were rewritten' unless ops[i+count-1].equal?(last)
+         params = params.map(&resolve) if resolve
+         if rows == 1
+-          result << [kernel, 1, params + Array.new(16 - params.size, 0)]
++          result << [kernel, 1, params + Array.new(13 - params.size, 0) + (cvec || [0, 0]) + [0]]
+         else
+           # Token-local operands: the branch, residual, sum and Q8 out.
+           strides = [params[0], params[2], params[3], params[5]].map { |addr| addr.zero? ? 0 : @strides.fetch(addr) }
+-          result << [:direct, nil, [kernel, (params + strides).fill(0, 13...16).pack('L16'), 1, rows]]
++          result << [:direct, nil, [kernel, (params + strides + (cvec || [0, 0])).fill(0, 15...16).pack('L16'), 1, rows]]
+         end
+         i += count
+       end
+diff --git a/shaders/decode.comp b/shaders/decode.comp
+index 37a5617..112ac6b 100644
+--- a/shaders/decode.comp
++++ b/shaders/decode.comp
+@@ -616,10 +616,30 @@ void penalize() {
+         put(p.a+id,(v<0.0 ? v*repeat : v/repeat)-uintBitsToFloat(p.c));
+     }
+ }
++// Control projection: remove a learned direction from a vector in place,
++// h -= s*(h*v)*v. a vector (modified), b direction, c scale bits, d width.
++// One workgroup per row; thread t sums the elements t, t+64, ... in that
++// order (8 loads at a time) and reduces with the sum64 tree, matching the
++// muse_norm_scalar fused projection term by term.
++void project() {
++    float acc=0;
++    for(uint k=0;k<16;k++) {
++        float partial=0;
++        for(uint j=0;j<8;j++) {
++            uint i=1024*j+lane+64*k;
++            if(i>=p.d) break;
++            partial+=readf(p.a+i)*readf(p.b+i);
++        }
++        acc+=partial;
++    }
++    float proj=uintBitsToFloat(p.c)*sum64(acc);
++    for(uint i=lane;i<p.d;i+=64) put(p.a+i,readf(p.a+i)-proj*readf(p.b+i));
++}
+ void execute_token() {
+     quant_row=row;
+     switch(OPCODE) {
+     case 0: norm(); break;
++    case 43: project(); break;
+     case 1: convolution(); break;
+     case 2: delta(); break;
+     case 3: if(idx<p.d) put(p.c+idx,silu(readf(p.a+idx))*readf(p.b+idx)); break;
+diff --git a/shaders/muse_norm_scalar.comp b/shaders/muse_norm_scalar.comp
+index c171f54..e0ddda9 100644
+--- a/shaders/muse_norm_scalar.comp
++++ b/shaders/muse_norm_scalar.comp
+@@ -24,14 +24,19 @@ layout(binding=0,std430) buffer Arena { uint w[]; };
+ // bits (eps 0: no norm); width: a multiple of 32, at most 8,192.
+ // Prompt rows (verification windows, the drafter's block): workgroup row y
+ // is token row y, and the token-local operands advance by their strides.
++// direction: a control direction (refusal projection) for this norm's
++// residual, or 0; scale: the projection's scale. The direction is shared by
++// all token rows and never advanced by a stride.
+ layout(push_constant) uniform Params { uint branch,branch_weight,residual,sum,norm_weight,qx,post_eps,eps,width,
+-    branch_stride,residual_stride,sum_stride,qx_stride; } p;
++    branch_stride,residual_stride,sum_stride,qx_stride,
++    direction; float scale; } p;
+ uint branch, residual, sum, qx;
+ #ifndef MAX_PARTS
+ #define MAX_PARTS 8
+ #endif
+ #define MAX_BLOCKS 256
+ shared float block_sum[MAX_BLOCKS], block_peak[MAX_BLOCKS];
++shared float dot_part[1024], dot_total;
+ 
+ float readf(uint at) { return uintBitsToFloat(w[at]); }
+ // Round to FP16 precision with ties to even, as decode.comp's half_rtne.
+@@ -98,8 +103,41 @@ void main() {
+         float y=x[k];
+         if(p.branch!=0) y+=v[k]*inv;
+         v[k]=y;
+-        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*norm_weight(min(1024*k+tid,p.width-1))),32);
+-        if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
++        if(p.direction==0u) {
++            float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*norm_weight(min(at,p.width-1))),32);
++            if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
++        }
++    }
++    // Control projection: remove the refusal direction from the residual,
++    // y -= s*(y*v)*v. The dot product must finish before the new y and its
++    // statistics, so with a direction this runs as a second pass. Thread t
++    // sums elements t, t+64, ... in that order, then decode.comp's sum64
++    // tree (an XOR butterfly on wave64), matching op 43 term by term.
++    if(p.direction!=0u) {
++        float partial=0;
++        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
++            uint at=1024*k+tid;
++            if(at>=p.width) break;
++            partial+=v[k]*readf(p.direction+at);
++        }
++        dot_part[tid]=partial;
++        barrier();
++        if(tid<64) {
++            float acc=0;
++            for(uint j=tid;j<1024;j+=64) acc+=dot_part[j];
++            [[unroll]] for(uint s=32;s>0;s/=2) acc+=subgroupShuffleXor(acc,s);
++            if(tid==0) dot_total=acc;
++        }
++        barrier();
++        float proj=p.scale*dot_total;
++        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
++            uint at=1024*k+tid;
++            if(at>=p.width) break;
++            float y=v[k]-proj*readf(p.direction+at);
++            v[k]=y;
++            float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*norm_weight(at)),32);
++            if(head) block_sum[at/32]=ss, block_peak[at/32]=peak;
++        }
+     }
+     barrier();
+     if(p.qx==0) {
