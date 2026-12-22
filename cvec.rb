@@ -7,6 +7,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     def self.install(args, directory)
       return if args.empty?
+      # Explicit CLI options override the engine's environment-based path,
+      # including when the requested scale is zero.
+      ENV['CITRI_CVEC'] = ''
       first, last = 1, 51
       path, scale = File.join(directory, FILE), 1.0
       mode = nil

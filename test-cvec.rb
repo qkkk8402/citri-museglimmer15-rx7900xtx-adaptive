@@ -11,8 +11,15 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     def run
       saved = ENV['CITRI_NORM_ADD']
+      saved_path = ENV['CITRI_CVEC']
       ENV.delete('CITRI_NORM_ADD')
+      ENV['CITRI_CVEC'] = @path
+      # Use a separate model because the engine caches vectors on the model.
+      legacy = GGUF.new(File.join(@directory, 'Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf'))
+      graph = MuseVerifierGraph.new(legacy, 0...4, 131072, batch: 512)
+      raise 'environment projection missing' unless graph.instance_variable_get(:@cvec_offsets).key?(1)
       ControlVector.install(%w[--cvec-mode project], @directory)
+      raise 'CLI must override environment projection' unless ENV['CITRI_CVEC'] == ''
       (0...52).step(4) do |start|
         layers = start...start+4
         verify_group(layers, layers.to_a - [0], 1.0)
@@ -31,6 +38,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       verify_group(4...8, [4, 5], 0.5)
       puts 'Control vector layer mapping, GGUF payload, range and fallback verified'
     ensure
+      ENV['CITRI_CVEC'] = saved_path
       ENV['CITRI_NORM_ADD'] = saved
     end
 

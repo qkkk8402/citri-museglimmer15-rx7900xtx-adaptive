@@ -107,7 +107,7 @@ GPU で未キャッシュの画像を処理する際は、入力用の一時領�
 
 [配布元](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) の
 `Muse-Glimmer-1.5-30B-refusal-direction.gguf` をモデルと同じディレクトリに置きます。
-以前のビルドを使う場合は一度だけ `bash optimize.sh` を実行します。
+以前のビルドから更新する場合は `./build.sh` を実行し、エンジンとシェーダーをまとめて更新してください。
 
 ```bash
 ./serve.sh --cvec-mode project
@@ -127,7 +127,12 @@ Citri の Vulkan 推論でターゲットの各指定層の出力に
 `h -= scale * dot(h, v) * v` を適用します。投影は `muse_norm_scalar` の融合カーネル内で
 branch 加算と次の attention norm の量子化作業の間に実行されるため、層ごとの追加ディスパッチは
 発生しません。DFlash のドラフトとモデルファイルは変更しません。
-オプションを省くと無効です。実モデルとベクトルを使ったグラフ構築テストは
+CLI オプションを指定すると、環境変数による投影は無効になり、二重に適用されません。
+指定しない場合は従来の `CITRI_CVEC` と `CITRI_CVEC_SCALE` が有効です。
+`CITRI_CVEC` が未設定で `$HOME/llm-model/control-vectors/Muse-Glimmer-1.5-30B-refusal-direction-standard.gguf` があると自動適用されます。
+制御ベクトルなしで比較する場合は `CITRI_CVEC='' ./serve.sh` としてください。
+
+実モデルとベクトルを使ったグラフ構築テストは
 `TEST_CVEC=1 ./test.sh` で実行できます。モデルの場所は `WEIGHTS_DIR` で指定できます。
 
 最適化の実装:
