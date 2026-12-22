@@ -22,7 +22,7 @@ index cb71747..6e8e3e5 100644
        @last_layer = layers.to_a.last
        @candidates, @sampling = candidates, sampling
        @norm_units = []
-@@ -125,6 +126,54 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+@@ -125,6 +126,56 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
          meta(META_DEFAULTS[key])
        end
      end
@@ -38,6 +38,7 @@ index cb71747..6e8e3e5 100644
 +      return model.instance_variable_get(:@control_vectors) if model.instance_variable_defined?(:@control_vectors)
 +      path = ENV['CITRI_CVEC']
 +      return [0.0, {}] if path.nil? || path.empty?
++      return [0.0, {}] unless model.metadata.key?('muse-glimmer.block_count')
 +      scale = Float(ENV.fetch('CITRI_CVEC_SCALE', '1.0'))
 +      width = model.metadata.fetch('muse-glimmer.embedding_length')
 +      gguf = GGUF.new(path)
@@ -60,6 +61,7 @@ index cb71747..6e8e3e5 100644
 +    end
 +    def prepare_control_vectors(layers, logits)
 +      scale, vectors = control_vectors(@model)
++      return if vectors.empty?
 +      @cvec_scale = bits(scale)
 +      needed = layers.to_a.filter_map { |layer| layer - 1 if layer.positive? && vectors.key?(layer - 1) }
 +      count = @model.metadata.fetch('muse-glimmer.block_count')
