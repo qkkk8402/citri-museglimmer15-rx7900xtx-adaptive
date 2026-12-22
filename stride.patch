@@ -1,0 +1,73 @@
+--- a/verify.comp
++++ b/verify.comp
+@@ -52,7 +52,7 @@
+ 
+ // A chunk's activations: token t's block l at (t*32+l)*10 (scale, eight
+ // code words, code sum).
+-shared uint staged_x[TOKENS*32*10];
++shared uint staged_x[TOKENS*32*11];
+ 
+ void main() {
+     uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID, tid=gl_LocalInvocationIndex;
+@@ -69,7 +69,7 @@
+                 uint pair=tid+32*WAVES*u;
+                 if(PAIRS*32*WAVES==TOKENS*32 || pair<TOKENS*32) {
+                     uint at=p.qx+((pair/32)*blocks+min(32*k+pair%32,blocks-1))*10;
+-                    [[unroll]] for(uint j=0;j<10;j++) staged_x[pair*10+j]=w[at+j];
++                    [[unroll]] for(uint j=0;j<10;j++) staged_x[pair*11+j]=w[at+j];
+                 }
+             }
+             barrier();
+@@ -79,7 +79,7 @@
+             [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint r=0;r<ROWS;r++)
+                 load_quant_block(m==0 ? p.a : p.b,fmt,min(row0+r,p.rows-1)*blocks+i,block[m][r]);
+             [[unroll]] for(uint t=0;t<TOKENS;t++) {
+-                uint q=(t*32+lane)*10;
++                uint q=(t*32+lane)*11;
+                 float scale=uintBitsToFloat(staged_x[q]);
+                 int x[8];
+                 [[unroll]] for(uint j=0;j<8;j++) x[j]=int(staged_x[q+1+j]);
+@@ -119,7 +119,7 @@
+         uint off=144*min((K),last); \
+         [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint r=0;r<ROWS;r++) { \
+             [[unroll]] for(uint j=0;j<4;j++) codes_raw[m][r][j]=WEIGHT_DATA[codes_at[m][r]+off+32*j]; \
+-            [[unroll]] for(uint j=0;j<4;j++) meta_raw[m][r][j]=WEIGHT_DATA[meta_at[m][r]+off+j]; } \
++            [[unroll]] for(uint j=0;j<3;j++) meta_raw[m][r][j]=WEIGHT_DATA[meta_at[m][r]+off+j]; } \
+         [[unroll]] for(uint u_=0;u_<PAIRS;u_++) { \
+             uint pair=min(tid+32*WAVES*u_,TOKENS*32-1), at=p.qx+((pair/32)*blocks+min(32*(K)+pair%32,blocks-1))*10; \
+             [[unroll]] for(uint j=0;j<10;j++) xr[u_][j]=w[at+j]; } }
+@@ -128,21 +128,16 @@
+         barrier();
+         [[unroll]] for(uint u=0;u<PAIRS;u++) {
+             uint pair=tid+32*WAVES*u;
+-            if(PAIRS*32*WAVES==TOKENS*32 || pair<TOKENS*32) [[unroll]] for(uint j=0;j<10;j++) staged_x[pair*10+j]=xr[u][j];
++            if(PAIRS*32*WAVES==TOKENS*32 || pair<TOKENS*32) [[unroll]] for(uint j=0;j<10;j++) staged_x[pair*11+j]=xr[u][j];
+         }
+         barrier();
+         // This chunk's blocks, decoded as load_quant_block does; then the
+         // next chunk's loads.
+         QuantBlock block[MATS][ROWS];
+         [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint r=0;r<ROWS;r++) {
+-            uint s=((g<4 ? meta_raw[m][r][1] : meta_raw[m][r][2])>>sh)&255;
+-            uint n=((g<4 ? meta_raw[m][r][2] : meta_raw[m][r][3])>>sh)&255;
+-            if(g<4) { s&=63; n&=63; }
+-            else {
+-                uint extra=n;
+-                n=(extra>>4)|((s>>6)<<4);
+-                s=(extra&15)|((((meta_raw[m][r][1]>>sh)&255)>>6)<<4);
+-            }
++            // compact.c validates identical scale and min in all eight groups.
++            uint s=meta_raw[m][r][1]&63;
++            uint n=meta_raw[m][r][2]&63;
+             // half_round(d*vec2(s,-n)) as one binary16 product (the codes
+             // are exact in binary16).
+             block[m][r].factors=vec2(unpackFloat2x16(meta_raw[m][r][0])*f16vec2(float16_t(s),-float16_t(n)));
+@@ -151,7 +146,7 @@
+         FETCH(k+1)
+         if(32*k+lane>=blocks) continue;
+         [[unroll]] for(uint t=0;t<TOKENS;t++) {
+-            uint q=(t*32+lane)*10;
++            uint q=(t*32+lane)*11;
+             float scale=uintBitsToFloat(staged_x[q]);
+             int x[8];
+             [[unroll]] for(uint j=0;j<8;j++) x[j]=int(staged_x[q+1+j]);

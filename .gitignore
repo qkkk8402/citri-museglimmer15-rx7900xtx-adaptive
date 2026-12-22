@@ -1,0 +1,12 @@
+/build/
+/packages/
+/sysroot/
+/work/
+*.gguf
+*.spv
+*.so
+*.log
+*.jsonl
+.env*
+__pycache__/
+/models/

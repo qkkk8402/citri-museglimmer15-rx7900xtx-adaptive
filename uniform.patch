@@ -1,0 +1,29 @@
+--- a/verify.comp
++++ b/verify.comp
+@@ -119,7 +119,7 @@
+         uint off=144*min((K),last); \
+         [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint r=0;r<ROWS;r++) { \
+             [[unroll]] for(uint j=0;j<4;j++) codes_raw[m][r][j]=WEIGHT_DATA[codes_at[m][r]+off+32*j]; \
+-            [[unroll]] for(uint j=0;j<4;j++) meta_raw[m][r][j]=WEIGHT_DATA[meta_at[m][r]+off+j]; } \
++            [[unroll]] for(uint j=0;j<3;j++) meta_raw[m][r][j]=WEIGHT_DATA[meta_at[m][r]+off+j]; } \
+         [[unroll]] for(uint u_=0;u_<PAIRS;u_++) { \
+             uint pair=min(tid+32*WAVES*u_,TOKENS*32-1), at=p.qx+((pair/32)*blocks+min(32*(K)+pair%32,blocks-1))*10; \
+             [[unroll]] for(uint j=0;j<10;j++) xr[u_][j]=w[at+j]; } }
+@@ -135,14 +135,9 @@
+         // next chunk's loads.
+         QuantBlock block[MATS][ROWS];
+         [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint r=0;r<ROWS;r++) {
+-            uint s=((g<4 ? meta_raw[m][r][1] : meta_raw[m][r][2])>>sh)&255;
+-            uint n=((g<4 ? meta_raw[m][r][2] : meta_raw[m][r][3])>>sh)&255;
+-            if(g<4) { s&=63; n&=63; }
+-            else {
+-                uint extra=n;
+-                n=(extra>>4)|((s>>6)<<4);
+-                s=(extra&15)|((((meta_raw[m][r][1]>>sh)&255)>>6)<<4);
+-            }
++            // compact.c validates identical scale and min in all eight groups.
++            uint s=meta_raw[m][r][1]&63;
++            uint n=meta_raw[m][r][2]&63;
+             // half_round(d*vec2(s,-n)) as one binary16 product (the codes
+             // are exact in binary16).
+             block[m][r].factors=vec2(unpackFloat2x16(meta_raw[m][r][0])*f16vec2(float16_t(s),-float16_t(n)));

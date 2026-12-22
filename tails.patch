@@ -1,0 +1,45 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -11,6 +11,9 @@
+   # positions past the window for that.
+   class MuseVerifierGraph < MuseGlimmer
+     WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4}.freeze
++    # Extra prefill schedules are for backbone groups only. The logits
++    # group is never dispatched during prefill and only has eight rows.
++    TAIL_MODES = (ENV['CITRI_XTX_TAILS'] == '1' ? {128=>26, 256=>27, 384=>28} : {}).freeze
+     attr_reader :tap
+ 
+     def verification_times(ctx, width) = prompt_times(ctx, *@verify.fetch(width))
+@@ -56,6 +59,12 @@
+           @verify[width] = [@prompt_base, @prompt_params, @prompt_dispatches]
+         end
+         @resident_words = @words
++        TAIL_MODES.each_key do |width|
++          next if width >= widest
++          @batch = width
++          super
++          @verify[width] = [@prompt_base, @prompt_params, @prompt_dispatches]
++        end
+         @batch = widest
+         super
+       else
+@@ -87,7 +96,7 @@
+     def record_extra_schedules(ctx, previous, readback)
+       super
+       @verify.each do |width, (_, _, dispatches)|
+-        Compute.check(Compute.begin_extra(ctx, WIDTH_MODES.fetch(width)-2))
++        Compute.check(Compute.begin_extra(ctx, WIDTH_MODES.fetch(width) { TAIL_MODES.fetch(width) }-2))
+         record_prompt_rows(ctx, previous, width, dispatches)
+         Compute.output(ctx, @output*4, width*@output_size*4) if readback
+         Compute.check(Compute.finish(ctx))
+@@ -225,7 +234,9 @@
+         n = [rest, batched ? @batch : 8].min
+         slice = ids.slice(offset, n)
+         if batched
+-          forward(slice, 1, false, pad: @batch)
++          width = MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
++          mode = width ? MuseVerifierGraph::TAIL_MODES.fetch(width) : 1
++          forward(slice, mode, false, pad: width || @batch)
+         else
+           forward(slice, n == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(n), false)
+         end

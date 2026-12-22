@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+source portable-env.sh
+weights="${WEIGHTS_DIR:-$PWD/models}"
+target="$weights/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+draft="$weights/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+for file in "$target" "$draft"; do
+    [[ -s "$file" ]] || { echo "Missing model: $file. Set WEIGHTS_DIR." >&2; exit 1; }
+done
+case "${MODE:-adaptive}" in
+    adaptive) engine=build/adaptive/lib ;;
+    fixed) engine=build/engine/lib ;;
+    *) echo 'MODE must be adaptive or fixed' >&2; exit 2 ;;
+esac
+export PORT=${PORT:-18653} CITRI_XTX_KEEP=1 CITRI_XTX_TAILS=1 CITRI_WIDE_MIN=0.65
+export CITRI_XTX_SPV="$PWD/build/optimized" CITRI_TILE_ROWS=64 CITRI_TILE_TOKENS=128
+export CITRI_RING_SLACK=512 CITRI_MUSE_VERIFY_ROWS=1 OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
+for suffix in '' _swiglu; do
+    for width in 2 4 8; do
+        [[ -s "$CITRI_XTX_SPV/muse_verify_rows${suffix}$width.spv" ]] || { echo 'Run ./build.sh first' >&2; exit 1; }
+    done
+done
+mkdir -p work/tmp
+export TMPDIR="$PWD/work/tmp"
+exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server.rb "$target" "$draft"

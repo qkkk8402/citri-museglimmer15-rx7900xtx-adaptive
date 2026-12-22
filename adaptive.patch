@@ -1,0 +1,122 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -3,16 +3,16 @@
+ 
+ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   # Muse Glimmer target groups for DFlash2. Besides prompt batches, each group
+-  # records verification widths 2 to 8 as extra modes, numbered as Qwen4's
++  # records verification widths 2 to 16 as extra modes, numbered as Qwen4's
+   # (and as CITRI_PROFILE_VERIFY_WIDTH selects them). The
+   # residual stream entering each tapped layer is the drafter's feature.
+   # Rows that fail verification leave K/V beyond the committed position,
+   # which later rows overwrite: the sliding-window rings hold RING_SLACK
+   # positions past the window for that.
+   class MuseVerifierGraph < MuseGlimmer
+-    WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4}.freeze
++    WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4, 9=>20, 10=>21, 11=>5, 12=>6, 13=>24, 14=>25, 15=>29, 16=>30}.freeze
+     # Extra prefill schedules are for backbone groups only. The logits
+-    # group is never dispatched during prefill and only has eight rows.
++    # group is never dispatched during prefill and only has sixteen rows.
+     TAIL_MODES = (ENV['CITRI_XTX_TAILS'] == '1' ? {128=>26, 256=>27, 384=>28} : {}).freeze
+     attr_reader :tap
+ 
+@@ -23,7 +23,7 @@
+       graphs = (0...count).step(LAYERS_PER_GROUP).map do |first|
+         new(model, first...[first+LAYERS_PER_GROUP,count].min, capacity, batch: batch, taps: taps)
+       end
+-      graphs << new(model, [], capacity, batch: 8, logits: true, greedy: false, candidates: candidates, sampling: sampling)
++      graphs << new(model, [], capacity, batch: 16, logits: true, greedy: false, candidates: candidates, sampling: sampling)
+     end
+ 
+     def initialize(model, layers, capacity, taps: [], **kwargs)
+@@ -278,7 +278,7 @@
+     # Rows describe the distribution after each input (anchor first).
+     def verify(ids)
+       set_tail_resident(false)
+-      raise ArgumentError, 'verification widths are 1 to 8' unless ids.size.between?(1, 8)
++      raise ArgumentError, 'verification widths are 1 to 16' unless ids.size.between?(1, 16)
+       @pending = [@position, ids.dup]
+       rows = forward(ids, ids.size == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(ids.size), true)
+       @position = @pending.first
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -20,8 +20,8 @@
+     # Each layer's K/V ring holds the window plus the block and an injection.
+     RING_EXTRA = 2*BLOCK
+     LATTICE_WORDS = CANDIDATES + CANDIDATES*CANDIDATES
+-    # Verification takes up to eight rows: the anchor and seven proposals.
+-    PROPOSALS = 7
++    # The anchor and fifteen proposals fit the trained block.
++    PROPOSALS = 15
+     attr_reader :gather, :inject_position, :anchor, :taps, :mask
+ 
+     # sources: the word offsets of the five target taps (in tap order) in
+@@ -224,8 +224,8 @@
+     end
+ 
+     # Top-16 candidates of the proposal rows that verification can take
+-    # (block rows 1 to 7) and their transition scores. The output head
+-    # projects block rows 1 to 8 in one pass.
++    # (block rows 1 to 15) and their transition scores. The output head
++    # projects the whole block in one pass.
+     def lattice(x)
+       @layer = nil
+       y = input_norm(x, nil, 'output_norm').last
+@@ -233,11 +233,13 @@
+       gate = matrix('selector_hidden', norm(x, 'output_norm', @emb))
+       offset, t, = weight('output.weight')
+       cols, = t.dims
+-      logits = reserve(8*@vocab)
+-      # muse_verify_rows8 reads the 756 MB head once for the eight rows, as
+-      # verification does.
+-      params = [0, @quantized.fetch(y)+10*cols/32, logits, cols, offset, 0, 0, 0, @table_offset, @vocab, 0, 0, 8]
+-      direct_variant('muse_verify_rows8', [projection_format(t), 0], params, @vocab/8, 1)
++      # Include the anchor row so the cooperative matrix reads exactly
++      # sixteen real rows. Selection starts at the first forecast row.
++      raise 'expected uniform Q4_K head' unless t.type == 'Q4_K' && @vocab % 16 == 0 && cols % 256 == 0
++      base = reserve(BLOCK*@vocab)
++      params = [0, @quantized.fetch(y), base, cols, offset, 0, 0, 0, @table_offset, @vocab, 0, 0, BLOCK]
++      direct_variant('muse_verify_int8', [projection_format(t), 0], params, @vocab/16, 1)
++      logits = base+@vocab
+       @predecessor, @successor = Array.new(2) { reserve(@vocab*RANK/2) }
+       rows = PROPOSALS
+       lists = Array.new(2) { reserve(rows*((@vocab+255)/256)*CANDIDATES*2) }
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+@@ -90,7 +90,7 @@
+         # once the tail's device memory is freed.
+         @target.set_tail_resident(false)
+         @drafter.reupload
+-        rounds, emitted, proposed, accepted, elapsed = MuseDFlash.decode(@target, @drafter, @vocab, token, limit, @capacity, WIDTH, sampling, rng,
++        rounds, emitted, proposed, accepted, elapsed = MuseDFlash.decode(@target, @drafter, @vocab, token, limit, @capacity, sampling.greedy_throughout? ? MuseDrafter::BLOCK : WIDTH, sampling, rng,
+                           Random.new(seed ^ 0x85ebca6b), CONFIDENCE, &emit)
+         if rounds.positive?
+           warn format('citri decode-stats: %d rounds, %d emitted, %.2f tok/round, %d/%d accepted, draft %.2f ms/round, verify %.2f ms/round, features %.2f ms/round',
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
+@@ -61,6 +61,7 @@
+     end
+ 
+     def self.propose(handle,pos,anchor,width,sampling,rng,min_confidence,adaptive=nil)
++      extra_cutoff = width > 8 && !adaptive && sampling.greedy_throughout? && ENV['CITRI_WIDE_MIN']
+       raw = handle.lattice(pos,anchor)
+       predecessor = 0
+       proposals = []
+@@ -76,6 +77,7 @@
+         if adaptive || min_confidence.positive?
+           confidence = temp.zero? ? Sampling.distribution(ids,logits,1.0).values.max : q.values.max
+           break if !adaptive && confidence < min_confidence
++          break if extra_cutoff && i >= 7 && confidence < extra_cutoff.to_f
+           confidences << confidence if adaptive
+         end
+         id = Sampling.draw(q,rng)
+@@ -83,6 +85,9 @@
+         proposals << [id,q]
+         sampling = sampling.after_token(id)
+       end
++      # Above 8 rows the matrix path costs ~20% more. Avoid it when
++      # at most two more proposals would be eligible.
++      return proposals.first(7) if extra_cutoff && proposals.size.between?(8,9)
+       adaptive ? proposals.first(adaptive.choose(confidences,min_confidence)) : proposals
+     end
+ 
