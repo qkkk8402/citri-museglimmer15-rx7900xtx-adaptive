@@ -1,4 +1,5 @@
 # API only: use Citri's own cache, template, tool parser and SSE implementation.
+require_relative 'vision'
 require 'rack'
 require 'rackup'
 require 'citri/engine/museglimmer15/rx7900xtx'
@@ -61,7 +62,10 @@ end
 
 port = Integer(ENV.fetch('PORT'))
 abort 'expected an unprivileged port' unless (1024..65535).cover?(port)
-engine = LocalGlimmer.new(model: ARGV.fetch(0), draft: ARGV.fetch(1), vision: false,
+vision = VisionConfig.configure(ARGV.fetch(0))
+backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
+warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'
+engine = LocalGlimmer.new(model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
                           model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
                           reasoning: 'low', temperature: 0.0, cache_storage: :ram, cache_size: 4096)
 begin

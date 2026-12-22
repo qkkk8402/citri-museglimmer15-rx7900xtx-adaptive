@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+start_dir=$PWD
 cd "$(dirname "$0")"
 source portable-env.sh
 weights="${WEIGHTS_DIR:-$PWD/models}"
+if [[ -z ${WEIGHTS_DIR:-} && ! -d "$weights" && -d /usr/local/share/llm-model/muse-glimmer-1.5 ]]; then
+    weights=/usr/local/share/llm-model/muse-glimmer-1.5
+fi
+if [[ $weights != /* ]]; then weights="$start_dir/$weights"; fi
+if [[ -n ${MMPROJ:-} && $MMPROJ != /* ]]; then export MMPROJ="$start_dir/$MMPROJ"; fi
 target="$weights/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
 draft="$weights/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
 for file in "$target" "$draft"; do

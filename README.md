@@ -1,6 +1,6 @@
 # Muse Glimmer 1.5 on RX 7900 XTX — Adaptive DFlash2
 
-[Citri](https://github.com/kazuho/citri) を使い、Radeon RX 7900 XTX 1枚で Muse Glimmer 1.5 30B を動かすための非公式パッチとローカルAPIサーバーです。テキストとツール呼び出しに対応します。画像入力は無効です。
+[Citri](https://github.com/kazuho/citri) を使い、Radeon RX 7900 XTX 1枚で Muse Glimmer 1.5 30B を動かすための非公式パッチとローカルAPIサーバーです。テキスト、ツール呼び出し、mmproj による画像入力に対応します。
 
 既定の `adaptive` はドラフトの確信度に応じて最大15候補を検証します。手元のTerminal-Bench 2.1の6課題では、可変候補版と7候補版はどちらも全問に合格し、合計時間はそれぞれ178.9秒と201.0秒でした。各1回の測定で、解法やコマンドの待ち時間の違いを含みます。[課題別の結果と測定条件](RESULTS.md)
 
@@ -35,7 +35,7 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 WEIGHTS_DIR="$HOME/models/muse-glimmer-1.5" ./serve.sh
 ```
 
-省略時はリポジトリ直下の `models/` を使います。サーバー起動後、別の端末から `python3 smoke.py` で確認できます。停止は Ctrl+C です。
+省略時はリポジトリ直下の `models/` を使い、このディレクトリがなければ `/usr/local/share/llm-model/muse-glimmer-1.5/` を探します。サーバー起動後、別の端末から `python3 smoke.py` で確認できます。停止は Ctrl+C です。
 
 ```bash
 curl http://127.0.0.1:18653/v1/chat/completions \
@@ -49,6 +49,28 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 | PORT | 18653 | localhost 専用、認証なし |
 | CPUS | 2-5 | taskset に渡す利用可能なCPU番号 |
 | CONTEXT_SIZE | 131072 | 最大コンテキスト。大きくするとVRAM不足の可能性あり |
+
+## 画像入力（mmproj）
+
+モデルと同じディレクトリに `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf` を置いて起動します。既定のコンテキストは画像を含めて131,072トークンです。既にビルド済みなら、この画像対応のための再ビルドは不要です。
+
+```bash
+./serve.sh
+# 別の端末から
+python3 image_request.py photo.jpg "画像に書かれている文字を読み取ってください。"
+```
+
+OpenAI 互換の `/v1/chat/completions` で、ユーザーメッセージの `content` 配列に `text` と `image_url` を指定します。`image_url.url` は PNG/JPEG の Base64 データURLです。HTTP URL やファイルパスは直接渡せません。
+
+| 設定 | 動作 |
+|---|---|
+| `VISION=auto`（既定） | Q8_0、Q4_K_M、BF16 の順に探す。3 GiB を超えるファイルは CPU、それ以外は GPU。ファイルがなければテキストのみ |
+| `VISION=gpu` | 画像の初回処理時に GPU エンコーダーを開き、処理後に閉じる |
+| `VISION=cpu` | 画像エンコーダーのみ CPU を使用。テキスト生成は GPU |
+| `VISION=off` | 画像入力を無効にする |
+| `MMPROJ=/path/to/mmproj.gguf` | 自動検索の代わりにファイルを明示する |
+
+GPU で未キャッシュの画像を処理する際は、入力用の一時領域をいったん VRAM から解放し、次の入力処理で再確保します。RX 7900 XTX 24 GiB、adaptive、Q8_0 の GPU エンコードで、反復テキストと PNG（800×520）・JPEG（900×540）の2枚を含む入力130,306トークンを処理し、画像の英数字と図形を正しく読み取れました。VRAM 使用量は約25 ms間隔で観測したカード全体の最大値が約21.3 GiB でした。解像度や他のプロセスによって変わります。メモリ不足の場合は `VISION=cpu ./serve.sh` を使用してください。掲載ベンチマークはすべてテキストのみです。
 
 ## 変更点と制約
 
