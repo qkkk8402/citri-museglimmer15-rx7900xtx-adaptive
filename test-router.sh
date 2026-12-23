@@ -14,6 +14,7 @@ cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$@" > "$ROUTER_TEST_OUTPUT"
+printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" > "$ROUTER_TEST_OUTPUT.config"
 STUB
 chmod +x "$fixture/bin/node"
 
@@ -22,6 +23,7 @@ export ROUTER_TEST_OUTPUT="$fixture/actual"
 export WEIGHTS_DIR='models with spaces'
 export MMPROJ='projectors with spaces/mmproj.gguf'
 export PORT=19876
+export MODE=adaptive VISION=off CPUS=2-5 CONTEXT_SIZE=131072
 export CITRI_CVEC='vectors with spaces/env.gguf'
 export CITRI_CVEC_SCALE=0.75
 cd -- "$caller_dir"
@@ -43,6 +45,12 @@ check_router 'the beginning' --no-models-autoload "${args[@]}"
 check_router 'the end' "${args[@]}" --no-models-autoload
 check_router 'the middle' "${args[@]:0:2}" --no-models-autoload "${args[@]:2}"
 
+printf '%s\0' "$PWD" 'other models' 'other projectors/vision.gguf' 19877 "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$launcher_dir/router.mjs" "${args[@]}" > "$fixture/expected"
+printf '%s\0' fixed cpu 0-1 65536 > "$fixture/expected.config"
+check_router 'startup options' --mode fixed --vision cpu --port 19877 --no-models-autoload \
+    --weights-dir 'other models' --mmproj 'other projectors/vision.gguf' --cpus 0-1 --context-size 65536 "${args[@]}"
+cmp "$fixture/expected.config" "$ROUTER_TEST_OUTPUT.config"
+
 rm -f -- "$ROUTER_TEST_OUTPUT"
 if "$launcher_dir/serve.sh" --no-models-autoload "${args[@]}" --no-models-autoload > "$fixture/duplicate.log" 2>&1 ||
    [[ -e $ROUTER_TEST_OUTPUT ]]; then
@@ -50,4 +58,46 @@ if "$launcher_dir/serve.sh" --no-models-autoload "${args[@]}" --no-models-autolo
     exit 1
 fi
 
-printf 'Router launcher tests passed\n'
+"$launcher_dir/serve.sh" --help >/dev/null
+
+check_invalid() {
+    local status=0
+    "$launcher_dir/serve.sh" --no-models-autoload "$@" > "$fixture/invalid.log" 2>&1 || status=$?
+    if (( status != 2 )) || [[ -e $ROUTER_TEST_OUTPUT ]]; then
+        printf 'Expected launcher argument error for %s\n' "$*" >&2
+        exit 1
+    fi
+}
+check_invalid --port 65536
+check_invalid --context-size 0
+check_invalid --mode other
+check_invalid --vision other
+check_invalid --weights-dir
+
+cp -- "$project_dir/portable-env.sh" "$launcher_dir/"
+mkdir -p "$launcher_dir"/{sysroot/usr/bin,build/engine/lib,build/optimized} "$caller_dir/other models"
+touch "$launcher_dir/sysroot/usr/bin/ruby3.3"
+chmod +x "$launcher_dir/sysroot/usr/bin/ruby3.3"
+target="$caller_dir/other models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+draft="$caller_dir/other models/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+printf fixture > "$target"
+printf fixture > "$draft"
+for suffix in '' _swiglu; do
+    for width in 2 4 8; do
+        printf fixture > "$launcher_dir/build/optimized/muse_verify_rows${suffix}$width.spv"
+    done
+done
+cat > "$fixture/bin/taskset" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\0' "$PWD" "$MMPROJ" "$PORT" "$VISION" "$CONTEXT_SIZE" "$@" > "$ROUTER_TEST_OUTPUT"
+STUB
+chmod +x "$fixture/bin/taskset"
+printf '%s\0' "$launcher_dir" "$caller_dir/other projectors/vision.gguf" 19877 cpu 65536 \
+    -c 0-1 ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib \
+    server.rb "$target" "$draft" "${args[@]}" > "$fixture/expected"
+"$launcher_dir/serve.sh" --mode fixed --vision cpu --port 19877 \
+    --weights-dir 'other models' --mmproj 'other projectors/vision.gguf' --cpus 0-1 --context-size 65536 "${args[@]}"
+cmp "$fixture/expected" "$ROUTER_TEST_OUTPUT"
+
+printf 'Launcher tests passed\n'

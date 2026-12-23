@@ -1,8 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
+router_only=0
+cvec=0
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            cat <<'EOF'
+Usage: ./test.sh [--router-only | --cvec]
+
+Validate the router launcher, shaders and built engine.
+
+  --router-only  Run launcher tests without a build, models or GPU
+  --cvec         Include control-vector and token-cache tests (TEST_CVEC=1)
+  -h, --help     Show this help
+EOF
+            exit 0
+            ;;
+        --router-only) router_only=1 ;;
+        --cvec) cvec=1 ;;
+        *) printf 'Unknown option %s. See ./test.sh --help.\n' "$arg" >&2; exit 2 ;;
+    esac
+done
+if (( router_only && cvec )); then
+    echo '--router-only and --cvec cannot be combined.' >&2
+    exit 2
+fi
+if (( cvec )); then export TEST_CVEC=1; fi
 cd "$(dirname "$0")"
 bash test-router.sh
+if (( router_only )); then exit 0; fi
+[[ -x sysroot/usr/bin/ruby3.3 && -d build/adaptive/lib ]] ||
+    { echo 'Run ./build.sh before running engine tests.' >&2; exit 1; }
 source portable-env.sh
+mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp" CITRI_XTX_TAILS=1 CITRI_XTX_SPV="$PWD/build/optimized"
 for file in build/optimized/*.spv; do spirv-val --target-env vulkan1.3 "$file"; done
 minitest=("$sysroot"/usr/lib/ruby/gems/3.3.0/gems/minitest-*/lib)
