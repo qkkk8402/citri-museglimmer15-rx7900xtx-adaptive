@@ -42,6 +42,7 @@ for mode in engine adaptive; do
     "${args[@]}" -I"${minitest[0]}" test-vision.rb
     if [[ $mode == adaptive ]]; then
         "${args[@]}" test-adaptive.rb
+        CITRI_XTX_GROUP_LAYERS=4 "${args[@]}" test-adaptive.rb
         "${args[@]}" test-greedy.rb
         "${args[@]}" test-prefix.rb
         if [[ ${TEST_CVEC:-0} == 1 ]]; then

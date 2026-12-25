@@ -20,3 +20,22 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   end
 end
 puts 'Mode, lattice and adaptive proposal checks passed'
+
+class Citri::Engine::MuseGlimmer15::RX7900XTX
+  # Exercise the real partitioner without allocating model weights or Vulkan buffers.
+  probe = Class.new(MuseVerifierGraph) do
+    def self.new(_model, layers, _capacity, **opts)
+      opts[:logits] ? :head : layers
+    end
+  end
+  model = Struct.new(:metadata).new({'muse-glimmer.block_count' => 52})
+  width = Integer(ENV.fetch('CITRI_XTX_GROUP_LAYERS', '8'))
+  [[], [0, 7, 8, 10, 51]].each do |taps|
+    groups = probe.groups(model, 131072, taps: taps, batch: 512, candidates: 16, sampling: false)
+    raise 'missing logits' unless groups.pop == :head
+    raise 'incorrect layer coverage' unless groups.flat_map(&:to_a) == (0...52).to_a
+    raise 'invalid group width' unless groups.map(&:size).max == width
+    raise 'multiple taps' unless groups.all? { |range| taps.count { |tap| range.cover?(tap) } <= 1 }
+    raise 'unexpected group count' if taps.empty? && groups.size != (52.0 / width).ceil
+  end
+end

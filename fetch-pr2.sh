@@ -30,5 +30,5 @@ gem_lib rack-3.2.9 8235c1d08f0c461bedcff4413bbeba888173e5b09e1332ae951c98f0ee460
 gem_lib rackup-2.3.1 6c79c26753778e90983761d677a48937ee3192b3ffef6bc963c0950f94688868
 gem_lib webrick-1.9.2 beb4a15fc474defed24a3bda4ffd88a490d517c9e4e6118c3edce59e45864131
 cd engine
-for file in unsloth tails; do patch --batch --fuzz=0 -p1 < "$root/$file.patch"; done
+for file in unsloth tails poll drafter-kv; do patch --batch --fuzz=0 -p1 < "$root/$file.patch"; done
 patch --batch --fuzz=0 -p1 < "$root/portable-shaderc.patch"

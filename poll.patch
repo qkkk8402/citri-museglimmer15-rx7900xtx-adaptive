@@ -1,0 +1,51 @@
+--- a/src/compute.c
++++ b/src/compute.c
+@@ -1019,11 +1019,15 @@
+ // the result. A speculative round can restore, checkpoint and verify here.
+ static int run_sequence(Compute **groups, uint32_t count, const uint32_t *steps, uint32_t n) {
+     if (!count || !n || n > 3) return VK_ERROR_INITIALIZATION_FAILED;
++    const char *poll_env = getenv("CITRI_XTX_POLL");
++    int poll = poll_env && strcmp(poll_env, "1") == 0;
+     VkCommandBuffer cmds[n * count];
+     uint32_t total = 0;
+     for (uint32_t s = 0; s < n; ++s) {
+         uint32_t length = steps[2*s], mode = steps[2*s+1];
+         if (!length || length > count || mode >= 2 + EXTRA_COMMANDS) return VK_ERROR_INITIALIZATION_FAILED;
++        /* Muse forecasts use mode 1 on one graph. Target prefill spans multiple graphs. */
++        if ((mode == 1 && length > 1) || (mode >= 26 && mode <= 28)) poll = 0;
+         for (uint32_t i = 0; i < length; ++i) {
+             Compute *c = groups[i];
+             VkCommandBuffer cmd = mode >= 2 ? c->extra[mode-2] :
+@@ -1033,8 +1037,30 @@
+         }
+     }
+     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = total, .pCommandBuffers = cmds};
+-    VkResult rc = vkQueueSubmit(groups[0]->queue, 1, &submit, VK_NULL_HANDLE);
+-    return rc == VK_SUCCESS ? vkQueueWaitIdle(groups[0]->queue) : rc;
++    Compute *c = groups[0];
++    if (!poll) {
++        VkResult rc = vkQueueSubmit(c->queue, 1, &submit, VK_NULL_HANDLE);
++        return rc == VK_SUCCESS ? vkQueueWaitIdle(c->queue) : rc;
++    }
++
++    VkFence fence;
++    VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++    VkResult rc = vkCreateFence(c->device, &fi, NULL, &fence);
++    if (rc != VK_SUCCESS) return rc;
++    rc = vkQueueSubmit(c->queue, 1, &submit, fence);
++    if (rc == VK_SUCCESS) {
++        do {
++            rc = vkGetFenceStatus(c->device, fence);
++        } while (rc == VK_NOT_READY);
++        if (rc == VK_SUCCESS) rc = vkWaitForFences(c->device, 1, &fence, VK_TRUE, UINT64_MAX);
++        if (rc != VK_SUCCESS && rc != VK_ERROR_DEVICE_LOST) {
++            /* A status query error may leave the submission pending. */
++            VkResult idle = vkQueueWaitIdle(c->queue);
++            if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) return rc;
++        }
++    }
++    vkDestroyFence(c->device, fence, NULL);
++    return rc;
+ }
+ 
+ int citri_run_chain(Compute **groups, uint32_t count, int mode) {

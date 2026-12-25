@@ -18,6 +18,8 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 
 ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト)
 
+既存の環境を更新する場合も `./build.sh` で再ビルドしてください。adaptive は既定で最大8層をまとめて処理し、GPUポーリングは無効です。RX 7900 XTX の [Terminal-Bench 2.1 測定](RESULTS.md#実行スケジュールの比較) では、従来版に比べてピークVRAM使用量が約1.53 GiB減りました。
+
 ## 起動
 
 [Unsloth の配布ページ](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)で利用条件を確認し、次の 2 ファイルを同じディレクトリに置きます。

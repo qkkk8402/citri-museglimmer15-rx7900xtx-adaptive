@@ -20,16 +20,26 @@
      TAIL_MODES = (ENV['CITRI_XTX_TAILS'] == '1' ? {128=>26, 256=>27, 384=>28} : {}).freeze
      attr_reader :tap
  
-@@ -23,7 +23,7 @@
-       graphs = (0...count).step(LAYERS_PER_GROUP).map do |first|
-         new(model, first...[first+LAYERS_PER_GROUP,count].min, capacity, batch: batch, taps: taps)
+@@ -21,9 +21,15 @@
+     def self.groups(model, capacity, taps:, batch:, candidates:, sampling:)
+       count = model.metadata.fetch('muse-glimmer.block_count')
+-      graphs = (0...count).step(LAYERS_PER_GROUP).map do |first|
+-        new(model, first...[first+LAYERS_PER_GROUP,count].min, capacity, batch: batch, taps: taps)
++      ordered_taps = taps.uniq.sort
++      graphs = (0...count).step(LAYERS_PER_GROUP).flat_map do |first|
++        last = [first + LAYERS_PER_GROUP, count].min
++        # Each graph can retain only one drafter feature tap.
++        splits = ordered_taps.select { |tap| (first...last).cover?(tap) }.drop(1)
++        [first, *splits, last].each_cons(2).map do |start, finish|
++          new(model, start...finish, capacity, batch: batch, taps: taps)
++        end
        end
 -      graphs << new(model, [], capacity, batch: 8, logits: true, greedy: false, candidates: candidates, sampling: sampling)
 +      graphs << new(model, [], capacity, batch: 16, logits: true, greedy: false, candidates: candidates, sampling: sampling)
      end
  
      def initialize(model, layers, capacity, taps: [], **kwargs)
-@@ -231,7 +231,8 @@
+@@ -231,7 +237,8 @@
        while offset < ids.size
          rest = ids.size-offset
          batched = !tails || rest >= TAIL_BATCH
@@ -39,7 +49,7 @@
          slice = ids.slice(offset, n)
          if batched
            width = MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
-@@ -278,7 +279,7 @@
+@@ -278,7 +285,7 @@
      # Rows describe the distribution after each input (anchor first).
      def verify(ids)
        set_tail_resident(false)
@@ -130,3 +140,14 @@
        adaptive ? proposals.first(adaptive.choose(confidences,min_confidence)) : proposals
      end
  
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -18,3 +18,7 @@
+     POST_NORM_EPS = 1e-8
+-    LAYERS_PER_GROUP = 4
++    LAYERS_PER_GROUP = case ENV.fetch('CITRI_XTX_GROUP_LAYERS', '8')
++                       when '4' then 4
++                       when '8' then 8
++                       else raise ArgumentError, 'CITRI_XTX_GROUP_LAYERS must be 4 or 8'
++                       end
+     # Sliding-window caches hold this many positions beyond the window, so

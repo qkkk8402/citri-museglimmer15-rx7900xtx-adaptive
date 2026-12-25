@@ -1,0 +1,8 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -162,4 +162,5 @@
+       # Rings as the target's sliding-window layers keep them.
+       ring_cache(v, blocks*32, ring, position, true, vc)
++      @dispatches.last[3] = true
+       ring_cache(rotate(k, 'attn_k_norm', meta('attention.head_count_kv'), position), blocks*32, ring, position, false, kc)
+     end
