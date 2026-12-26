@@ -1,0 +1,254 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -13,6 +13,14 @@
+     WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4, 16=>20}.freeze
+     # Moves the accepted rows of a verification that branched (muse_move_rows).
+     MOVE_MODE = 5
++    # Tail schedules run only in the backbone; the logits graph has 16 rows.
++    TAIL_MODES = {128=>26, 192=>8, 256=>27, 384=>28}.freeze
++
++    def self.tail_modes
++      return {} unless ENV['CITRI_XTX_TAILS'] == '1'
++
++      MuseGlimmer::IQ4_PREFILL ? TAIL_MODES : TAIL_MODES.reject { |width, _| width == 192 }
++    end
+     attr_reader :tap
+ 
+     def verification_times(ctx, width) = prompt_times(ctx, *@verify.fetch(width))
+@@ -158,6 +166,14 @@
+         super
+         @verify[width] = [@prompt_base, @prompt_params, @prompt_dispatches]
+       end
++      @tails = {}
++      self.class.tail_modes.each_key do |width|
++        next if width >= widest
++
++        @batch = width
++        super
++        @tails[width] = [@prompt_base, @prompt_params, @prompt_dispatches]
++      end
+       @batch = widest
+       @prompt_base, @prompt_params, @prompt_dispatches = main
+     end
+@@ -185,9 +201,14 @@
+     end
+     public :prefill_span, :prefill_ranges, :check_prefill_ranges, :prefill_image_ranges
+ 
+-    def relocate_extra_schedules(resolve)
+-      super
+-      @verify.each_value do |schedule|
++    def relocate_extra_schedules(resolve, prefill: resolve)
++      super(resolve, prefill: prefill)
++      relocate_schedules(@verify, resolve)
++      relocate_schedules(@tails, prefill)
++    end
++
++    def relocate_schedules(schedules, resolve)
++      schedules.each_value do |schedule|
+         schedule[1] = schedule[1].unpack('L*').map(&resolve).pack('L*')
+         schedule.last.each { |op| op[1] = op[1].unpack('L*').map(&resolve).pack('L*') }
+       end
+@@ -195,13 +216,14 @@
+ 
+     def upload_extra_parameters(arena)
+       super
+-      @verify.each_value { |base, data, _| arena[base*4, data.bytesize] = data }
++      @verify.merge(@tails).each_value { |base, data, _| arena[base*4, data.bytesize] = data }
+     end
+ 
+     def record_extra_schedules(ctx, previous, readback)
+       super
+-      @verify.each do |width, (_, _, dispatches)|
+-        Compute.check(Compute.begin_extra(ctx, WIDTH_MODES.fetch(width)-2))
++      @verify.merge(@tails).each do |width, (_, _, dispatches)|
++        mode = WIDTH_MODES.fetch(width) { TAIL_MODES.fetch(width) }
++        Compute.check(Compute.begin_extra(ctx, mode-2))
+         record_prompt_rows(ctx, previous, width, dispatches)
+         Compute.output(ctx, @output*4, width*@output_size*4) if readback
+         Compute.check(Compute.finish(ctx))
+@@ -335,15 +357,20 @@
+     def prefill(ids, tails: false)
+       raise RangeError, 'prompt exceeds context' if @position+ids.size > @capacity
+       offset = 0
++      tail_modes = tails ? MuseVerifierGraph.tail_modes : {}
++      short_width = ENV['CITRI_AGENT_TAIL16'] == '1' ? 16 : 8
+       while offset < ids.size
+         rest = ids.size-offset
+         batched = !tails || rest >= TAIL_BATCH
+-        n = [rest, batched ? @batch : 8].min
++        n = [rest, batched ? @batch : short_width].min
+         slice = ids.slice(offset, n)
+         if batched
+-          forward(slice, 1, false, pad: @batch)
++          width = tail_modes.keys.find { |w| n <= w && w < @batch }
++          forward(slice, width ? tail_modes.fetch(width) : 1, false, pad: width || @batch)
+         else
+-          forward(slice, n == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(n), false)
++          width = n > 8 ? 16 : n
++          mode = width == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(width)
++          forward(slice, mode, false, pad: width)
+         end
+         @tokens&.concat(slice)
+         @history = (@history + plain(slice)).last(Sampling::HISTORY) if @history
+@@ -494,8 +521,8 @@
+         history = g.write_penalties(a, @sampling, @history, ids)
+         @history = history unless @pending
+       end
+-      # Prompt batches (mode 1) take long enough to wait for asleep.
+-      Compute.check(Compute.run_chain(@chain, head ? @active.size : @active.size-1, mode, mode != 1))
++      # Wide prefill batches take long enough to wait for asleep.
++      Compute.check(Compute.run_chain(@chain, head ? @active.size : @active.size-1, mode, pad < TAIL_BATCH))
+       @position += ids.size
+       return unless head
+       g, _, a = @active.last
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+@@ -284,7 +284,7 @@
+ 
+     def record_input_transform(ctx,width); end
+     def record_aux_outputs(ctx,width); end
+-    def relocate_extra_schedules(resolve); end
++    def relocate_extra_schedules(resolve, prefill: resolve); end
+     def relocate_extra_inputs(resolve); end
+     def prepare_prompt_workspace; end
+     def pinned_temporaries = [@position,@input,@output,*extra_inputs.map(&:first),*@checkpoints.values]
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph_prefill.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph_prefill.rb
+@@ -335,7 +335,7 @@
+       @dispatches.each { |_,_,args| args.map!(&decode) }
+       @prompt_dispatches.each { |op| op[1] = op[1].unpack('L*').map(&resolve).pack('L*') }
+       @prompt_params = @prompt_params.unpack('L*').map(&resolve).pack('L*')
+-      relocate_extra_schedules(decode)
++      relocate_extra_schedules(decode, prefill: resolve)
+     end
+ 
+     SPLIT_ROWS = 16
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -94,7 +94,7 @@
+       end
+     end
+ 
+-    def relocate_extra_schedules(resolve)
++    def relocate_extra_schedules(resolve, prefill: resolve)
+       super
+       @part_schedules.each_value do |schedule|
+         schedule[1] = schedule[1].unpack('L*').map(&resolve).pack('L*')
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -28,3 +28,3 @@
+     # drafter reads at most one layer's input per group; Meta's, every twelfth.
+-    LAYERS_PER_GROUP = 8
++    LAYERS_PER_GROUP = {'4' => 4, '8' => 8}.fetch(ENV.fetch('CITRI_XTX_GROUP_LAYERS', '8'))
+     # Sliding-window caches hold this many positions beyond the window, so
+@@ -95,7 +95,7 @@
+     # Prompt projections of one input (Q/K/V/gate, FFN gate and up) run
+     # without barriers between them, so that the small K and V products
+     # share the GPU with the others.
+-    PROMPT_PROJECTIONS = %w[muse_matrix_int8 muse_matrix_int8_64 muse_matrix_swiglu muse_matrix_swiglu_64 muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 qwen4_backbone_wmma tile_prompt qwen4_verify_partial muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_rows2 muse_rows4 muse_rows8].freeze
++    PROMPT_PROJECTIONS = %w[iq4_prefill_128 iq4_prefill_128_swiglu iq4_prefill_192 iq4_prefill_192_swiglu muse_verify_rows16 muse_verify_rows_swiglu16 muse_matrix_int8 muse_matrix_int8_64 muse_matrix_swiglu muse_matrix_swiglu_64 muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 qwen4_backbone_wmma tile_prompt qwen4_verify_partial muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_rows2 muse_rows4 muse_rows8].freeze
+     def build_prompt_schedule
+       # Each schedule (the prompt batch, verification widths) fuses its own.
+       @fused_stats = {}
+@@ -190,7 +190,20 @@
+       super
+     end
+     WAVE32 = (%w[tile_matvec qwen4_backbone_wmma muse_matrix_int8 muse_matrix_int8_64 muse_matrix_swiglu muse_matrix_swiglu_64 muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 muse_prompt_attention muse_prompt_attention4 muse_prompt_attention_full muse_prompt_attention_short muse_prompt_attention4_short muse_prompt_attention_full_short] + [1, 2, 4, 8].flat_map { |t| %w[muse_verify_rows muse_verify_rows_swiglu muse_rows muse_rows_swiglu].map { |name| "#{name}#{t}" } }).freeze
+-    def variant_loader(shader) = WAVE32.include?(shader) ? :add_wave32_variant : super
++    IQ4_PREFILL = ENV['TARGET_QUANT'] == 'IQ4_XS' && ENV['CITRI_IQ4_PREFILL'] == '1' && !ENV['CITRI_MUSE_BACKBONE']
++
++    def variant_loader(shader)
++      return :add_wave32_variant if shader.start_with?('iq4_prefill_') || %w[muse_verify_rows16 muse_verify_rows_swiglu16].include?(shader)
++
++      WAVE32.include?(shader) ? :add_wave32_variant : super
++    end
++
++    def matrix_batch? = (@batch % 128).zero? || (IQ4_PREFILL && @batch == 192)
++
++    def iq4_rows16?
++      @batch == 16 && is_a?(MuseVerifierGraph) && ENV['TARGET_QUANT'] == 'IQ4_XS' &&
++        ENV['CITRI_IQ4_ROWS16'] == '1' && ENV['CITRI_MUSE_VERIFY_ROWS'] != '0' && ENV['CITRI_MUSE_VERIFY_TILE'] != '1'
++    end
+     # Matrix prompt attention stages each K/V chunk for this many query heads.
+     def prompt_attention_waves = 8
+     def prompt_attention_kernel = 'muse_prompt_attention'
+@@ -235,14 +248,14 @@
+         return MuseGlimmer.matrix_rows == 64 ? 'muse_matrix_int8_64' : 'muse_matrix_int8'
+       end
+       # muse_verify_rows reads every compact format (gate and up sharing
+-      # one) for up to eight rows.
+-      if @batch.between?(2, 8) && first >= 32 && [0, first].include?(second) && (args[3] % 256).zero? &&
++      # one) for up to eight rows, or sixteen with the IQ4 kernel.
++      if (@batch.between?(2, 8) || iq4_rows16?) && first >= 32 && [0, first].include?(second) && (args[3] % 256).zero? &&
+          (rows % 32).zero? && args[7].zero? && ENV['CITRI_MUSE_VERIFY_TILE'] != '1' && ENV['CITRI_MUSE_VERIFY_ROWS'] != '0'
+         return :verify
+       end
+       # Verification widths under eight read each weight once for all rows.
+       return :partial if @batch < 8
+-      unless (@batch % 128).zero? && (rows % 128).zero? && (args[3] % 64).zero? &&
++      unless matrix_batch? && (rows % 128).zero? && (args[3] % (@batch == 192 ? 128 : 64)).zero? &&
+              BACKBONE_FORMATS.include?(first) && [0, first].include?(second)
+         return :tile
+       end
+@@ -317,15 +330,20 @@
+       when :tile then return super
+       end
+       shader = route
+-      matrix = prompt_kernel(shader, [first, 0])
++      name, tile, panel = if IQ4_PREFILL && shader == 'muse_matrix_f16'
++                            tokens = @batch == 192 ? 192 : 128
++                            ["iq4_prefill_#{tokens}", 64, tokens]
++                          else
++                            [shader, shader == 'muse_matrix_int8_64' ? 64 : 128, 128]
++                          end
++      matrix = prompt_kernel(name, [first, 0])
+       op_args = args
+       if shader == 'muse_matrix_f16'
+         args = args.dup
+         args[0] = expanded_codes(args[1], args[3])
+       end
+-      tile = shader == 'muse_matrix_int8_64' ? 64 : 128
+       if second.zero?
+-        @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/128]
++        @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+         return
+       end
+@@ -338,7 +356,8 @@
+         stats = @swiglu_stats.fetch(rows)
+         params = args.dup
+         params[10], params[11] = stats, @strides.fetch(stats)
+-        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/(tile/2), @batch/128]
++        fused = name == shader ? SWIGLU_KERNELS.fetch(shader) : "#{name}_swiglu"
++        @prompt_dispatches << [prompt_kernel(fused, [first, 0]), params.pack('L16'), rows/(tile/2), @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+         @fused_stats[stats_op[2].object_id] = [stats_op[2][6], stats]
+         return
+@@ -347,7 +366,7 @@
+       [[gate, args[4]], [up, args[5]]].each do |out, weight|
+         params = args.dup
+         params[2], params[4], params[5] = out, weight, 0
+-        @prompt_dispatches << [matrix, params.pack('L16'), rows/tile, @batch/128]
++        @prompt_dispatches << [matrix, params.pack('L16'), rows/tile, @batch/panel]
+       end
+       @expanded_until = @prompt_dispatches.size
+       prompt_op(0, (rows + 63) / 64, [3, gate, up, args[2], rows] + [0]*11, 0, @batch)
+@@ -379,7 +398,8 @@
+       # the vector units, which bind at 16 rows (the drafter's block), where
+       # muse_verify_int8's matrix products are faster. CITRI_MUSE_VERIFY_ROWS=0
+       # selects muse_verify_int8 throughout.
+-      rows_kernel = rows_tokens && "#{strips ? 'muse_rows' : 'muse_verify_rows'}#{'_swiglu' unless second.zero?}#{rows_tokens}"
++      tokens = !strips && iq4_rows16? ? 16 : rows_tokens
++      rows_kernel = tokens && "#{strips ? 'muse_rows' : 'muse_verify_rows'}#{'_swiglu' unless second.zero?}#{tokens}"
+       rows_groups = rows/(strips ? 32 : 8)
+       if second.zero?
+         params[10] = @peak_of.fetch(args[1], 0)
+@@ -504,7 +524,7 @@
+     def prepare_prompt_workspace
+       # muse_matrix_f16's activations (reserved before the prompt parameters,
+       # which follow the arena's words).
+-      if (@batch % 128).zero? && @weights.each_value.any? { |_, t, _| t.dims.size == 2 && BACKBONE_FORMATS.include?(TILES[t.type]&.first) && !strips?(t) }
++      if matrix_batch? && @weights.each_value.any? { |_, t, _| t.dims.size == 2 && BACKBONE_FORMATS.include?(TILES[t.type]&.first) && !strips?(t) }
+         @expanded ||= reserve(@batch * [meta('feed_forward_length'), @emb].max / 2)
+       end
+       @gate_up_rows = {}

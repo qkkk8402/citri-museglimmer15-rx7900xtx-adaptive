@@ -1,6 +1,3 @@
-require_relative 'prefix'
-require_relative 'token-cache'
-require_relative 'greedy'
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   module ControlVector
     FILE = 'Muse-Glimmer-1.5-30B-refusal-direction.gguf'
@@ -58,14 +55,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       %w[project project_prompt].each do |name|
         raise 'Run bash build-cvec.sh first' unless File.size?(shader(name))
       end
-      raise 'Run bash build-cvec.sh first' unless File.size?(File.join(__dir__, 'build/optimized/muse_norm_scalar_project.spv'))
+      raise 'Run bash build-cvec.sh first' unless File.size?(shader('muse_norm_scalar_project'))
       @vectors = vectors
       MuseGlimmer.prepend(self)
-      DFlash2.singleton_class.prepend(GreedyProposals) unless ENV['CITRI_FAST_GREEDY'] == '0'
-      Vocab.singleton_class.prepend(CachedTokens) unless ENV['CITRI_PIECE_CACHE'] == '0'
-      Chat.singleton_class.prepend(IndexedSpecials) unless ENV['CITRI_INDEX_SPECIALS'] == '0'
-      MusePromptCache.prepend(AgentPrefix) unless ENV['CITRI_AGENT_PREFIX'] == '0'
-      ENV['CITRI_AGENT_TAIL16'] ||= '1'
       warn "Control vector project #{path} scale=#{scale} layers=#{layers.first}..#{layers.last} (#{vectors.size} directions)"
     end
 
@@ -77,8 +69,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     def target_graph? = !(defined?(MuseDrafter) && is_a?(MuseDrafter))
 
     def shader_path(name)
-      return ControlVector.shader('muse_norm_scalar_project') if name == 'muse_norm_scalar'
       return super unless target_graph?
+      return ControlVector.shader('muse_norm_scalar_project') if name == 'muse_norm_scalar'
       return ControlVector.shader('project') if name == 'decode_muse'
       return ControlVector.shader('project_prompt') if name == 'decode_muse_prompt'
       super
@@ -91,6 +83,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       data = ControlVector.vector(layer)
       return unless data
       (@control_offsets ||= {})[layer] ||= begin
+        reserve((-@words) & 3)
         offset = reserve((@emb + 1 + 3) & ~3)
         (@directions ||= {})[offset] = data
         offset
@@ -105,8 +98,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       h, y = super
       if target_graph? && name == 'attn_norm' && branch && (offset = control_offset(@layer - 1))
         raise 'expected fused norm unit for control vector' unless @norm_units.size > before
-        unit = @norm_units.last
-        unit[3] = unit[3] + [offset]
+        record_control_unit(offset)
       end
       [h, y]
     end
@@ -118,8 +110,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       y = super
       if target_graph? && (offset = control_offset(@layer))
         if @norm_units.size > before
-          unit = @norm_units.last
-          unit[3] = unit[3] + [offset]
+          if ENV['CITRI_NORM_ADD'] == '0'
+            @norm_units.pop
+            record(0, 1, 43, y, offset, @emb)
+          else
+            record_control_unit(offset)
+          end
         else
           record(0, 1, 43, y, offset, @emb)
         end
@@ -127,38 +123,30 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       y
     end
 
-    # Same as MuseGlimmer#fuse_norm_units, with a tenth base parameter for
-    # the optional control vector (the shader's Params has fourteen fields).
+    def record_control_unit(offset)
+      branch_weight = @norm_units.last[3][1]
+      (@control_units ||= {})[branch_weight] = offset
+    end
+
+    # Add the control offset after the upstream fields, including packed Q8.
     def fuse_norm_units(ops, resolve = nil, rows: 1)
-      return ops if @norm_units.empty?
-      starts = @norm_units.to_h { |first, last, count, params| [first.object_id, [last, count, params]] }
-      kernel = prompt_kernel('muse_norm_scalar')
-      result = []
-      i = 0
-      while i < ops.size
-        last, count, params = starts[ops[i].object_id]
-        unless last
-          result << ops[i]
-          i += 1
-          next
+      fused = super
+      return fused unless @control_units && !fused.equal?(ops)
+      kernel = @prompt_kernels.fetch(['muse_norm_scalar', nil, nil])
+      fused.map do |op|
+        if rows == 1 && op[0] == kernel
+          params = op[2]
+          offset = @control_units[params[1]]
+          next [kernel, op[1], params.dup.tap { |p| p[14] = offset }] if offset
+        elsif rows > 1 && op[0] == :direct && op[2][0] == kernel
+          params = op[2][1].unpack('L16')
+          if (offset = @control_units[params[1]])
+            params[14] = offset
+            next [:direct, nil, [kernel, params.pack('L16'), *op[2].drop(2)]]
+          end
         end
-        raise 'norm unit ops were rewritten' unless ops[i+count-1].equal?(last)
-        params = params.map(&resolve) if resolve
-        # Ten base parameters; the tenth is the control vector offset.
-        params = params + [0] if params.size == 9
-        if rows == 1
-          packed = params + [0] * (16 - params.size)
-          result << [kernel, 1, packed]
-        else
-          # Token-local operands: the branch, residual, sum and Q8 out.
-          strides = [params[0], params[2], params[3], params[5]].map { |addr| addr.zero? ? 0 : @strides.fetch(addr) }
-          packed = params + strides
-          packed += [0] * (16 - packed.size)
-          result << [:direct, nil, [kernel, packed.pack('L16'), 1, rows]]
-        end
-        i += count
+        op
       end
-      result
     end
 
     def token_fields(op) = op == 43 ? [1] : super

@@ -1,0 +1,5 @@
+run,rounds,tokens_per_round,draft_ms,verify_ms,decode_tok_s
+q4-current,4385,3.769,5.353,24.446,125.934
+q4-bfs,4394,5.254,5.366,30.047,146.804
+iq4-current,5286,4.047,5.936,25.927,126.564
+iq4-bfs,3357,5.091,5.95,43.994,101.626

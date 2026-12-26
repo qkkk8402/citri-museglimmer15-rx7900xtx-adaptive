@@ -1,0 +1,3 @@
+run,passed,count,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
+q4-current,6,6,160.511,32,16525,105.398,125.934,1204.828
+iq4-current,5,6,206.649,44,21391,105.9,126.564,984.639

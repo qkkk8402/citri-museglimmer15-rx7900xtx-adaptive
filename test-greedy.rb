@@ -4,10 +4,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   reference = DFlash2.method(:propose)
   DFlash2.singleton_class.prepend(GreedyProposals)
   fast = DFlash2.method(:propose)
-  handle = Struct.new(:raw) { def lattice(pos, anchor) = raw }
+  handle = Struct.new(:raw) { def lattice(*) = raw.byteslice(0, 7*1088); def rest_lattice = raw.byteslice(7*1088..) }
   sample = Sampling.new(temperature: 0)
   random = Random.new(42)
-  ENV['CITRI_WIDE_MIN'] = '0.65'
   cases = 0
   # Exercise every predecessor column, non-leading maxima, ties, and both
   # confidence thresholds. Reuse a full-confidence lattice for timing.

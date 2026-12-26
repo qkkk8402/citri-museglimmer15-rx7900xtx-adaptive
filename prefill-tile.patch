@@ -1,0 +1,113 @@
+--- a/muse_matrix_f16.comp
++++ b/muse_matrix_f16.comp
+@@ -15,12 +15,12 @@
+ // qwen4_routed_wmma), and copies one activation block's codes, which
+ // muse_expand_codes wrote as binary16 at p.x (sixteen words per block;
+ // exact); each token's activation scale (in the Q8 blocks at p.qx)
+-// applies once at the end, as in muse_matrix_int8. A workgroup of eight waves32 owns 128 rows and 128
+-// tokens, each wave 32 rows by 64 tokens as eight tiles. The next stage's
++// applies once at the end, as in muse_matrix_int8. A workgroup of four waves32 owns 64 rows and TOKENS
++// tokens, each wave 32 rows by TOKENS/2 tokens. The next stage's
+ // blocks load and decode while the current one computes.
+ //
+ // SWIGLU: as muse_matrix_int8 (rows alternate sixteen gate and sixteen up
+-// rows; silu(gate)*up and op 26's statistics for 64 rows).
++// rows; silu(gate)*up and op 26's statistics for 32 rows).
+ layout(binding=0,std430) buffer Arena { uint w[]; };
+ layout(push_constant) uniform Params { uint x,qx,outvec,cols,a,b,residual,inv,tables,rows,stats,stats_stride; } p;
+ layout(constant_id=0) const uint format=44;
+@@ -29,24 +29,24 @@
+ #include "tile_dot.glsl"
+ #include "qwen4_matrix_half.glsl"
+ #define MAT(T,U) coopmat<T,gl_ScopeSubgroup,16,16,U>
+-#define ROWS 128
++#define ROWS 64
+ #ifndef TOKENS
+ #define TOKENS 128
+ #endif
+ // Token tiles per wave (16 tokens each).
+ #define PANELS (TOKENS/32)
+-#define THREADS 256
++#define THREADS 128
+ layout(local_size_x=THREADS) in;
+ #define STAGE 64
+-// Rows of 64 binary16 values (eight 16-byte units), padded by one unit
++// Rows of 64 binary16 values (sixteen 8-byte units), padded by one unit
+ // against bank conflicts in tile loads.
+-#define STRIDE (STAGE/8+1)
+-shared uvec4 weights[ROWS*STRIDE];
+-shared uvec4 activations[TOKENS*STRIDE];
++#define STRIDE (STAGE/4+1)
++shared uvec2 weights[ROWS*STRIDE];
++shared uvec2 activations[TOKENS*STRIDE];
+ shared float layout_probe[256];
+ #ifdef SWIGLU
+ #define OUT_ROWS (ROWS/2)
+-shared vec2 partial_stats[4][TOKENS];
++shared vec2 partial_stats[2][TOKENS];
+ #else
+ #define OUT_ROWS ROWS
+ #endif
+@@ -84,27 +84,28 @@
+     return expand_bytes(block.codes[j],true,fmt==G_Q6 ? block.factors[j/4] : block.d,0);
+ }
+ 
+-// Thread t stages row (and token) t/2, block t%2 of each stage.
+-#define XBLOCKS (TOKENS/128)
++// Thread t stages row t/2 and tokens t/2 + 64*u, block t%2 of each stage.
++#define XBLOCKS (TOKENS/64)
+ struct Staged { QuantBlock block; uvec4 x[XBLOCKS][4]; };
+ uint block_base, weight_block, x_at;
+ 
+ void fetch(uint s,out Staged d) {
+     load_quant_block(block_base,(format&255)-32,weight_block+2*s,d.block);
+     [[unroll]] for(uint u=0;u<XBLOCKS;u++) {
+-        uint at=x_at+u*128*(p.cols/32)*16+32*s;
++        uint at=x_at+u*64*(p.cols/32)*16+32*s;
+         [[unroll]] for(uint k=0;k<4;k++) d.x[u][k]=uvec4(w[at+4*k],w[at+4*k+1],w[at+4*k+2],w[at+4*k+3]);
+     }
+ }
+ 
+ void store(Staged d) {
+-    uint tid=gl_LocalInvocationIndex, at=(tid>>1)*STRIDE+4*(tid&1u);
++    uint tid=gl_LocalInvocationIndex, at=(tid>>1)*STRIDE+8*(tid&1u);
+     uint fmt=(format&255)-32;
+     [[unroll]] for(uint k=0;k<4;k++) {
+         uvec2 a=weight_pair(d.block,fmt,2*k), b=weight_pair(d.block,fmt,2*k+1);
+-        weights[at+k]=uvec4(a,b);
++        weights[at+2*k]=a; weights[at+2*k+1]=b;
+         [[unroll]] for(uint u=0;u<XBLOCKS;u++) {
+-            activations[at+u*128*STRIDE+k]=d.x[u][k];
++            activations[at+u*64*STRIDE+2*k]=d.x[u][k].xy;
++            activations[at+u*64*STRIDE+2*k+1]=d.x[u][k].zw;
+         }
+     }
+ }
+@@ -151,10 +152,10 @@
+             [[unroll]] for(uint ks=0;ks<STAGE/16;ks++) {
+                 MAT(float16_t,gl_MatrixUseB) xb[PANELS];
+                 [[unroll]] for(uint c=0;c<PANELS;c++)
+-                    coopMatLoad(xb[c],activations,(wave_token+16*c)*STRIDE+2*ks,STRIDE,gl_CooperativeMatrixLayoutColumnMajor);
++                    coopMatLoad(xb[c],activations,(wave_token+16*c)*STRIDE+4*ks,STRIDE,gl_CooperativeMatrixLayoutColumnMajor);
+                 [[unroll]] for(uint r=0;r<2;r++) {
+                     MAT(float16_t,gl_MatrixUseA) wa;
+-                    coopMatLoad(wa,weights,(wave_row+16*r)*STRIDE+2*ks,STRIDE,gl_CooperativeMatrixLayoutRowMajor);
++                    coopMatLoad(wa,weights,(wave_row+16*r)*STRIDE+4*ks,STRIDE,gl_CooperativeMatrixLayoutRowMajor);
+                     [[unroll]] for(uint c=0;c<PANELS;c++) acc[r][c]=coopMatMulAdd(wa,xb[c],acc[r][c]);
+                 }
+             }
+@@ -180,10 +181,10 @@
+     }
+     barrier();
+     {
+-        for(uint i=tid;i<2*TOKENS;i+=THREADS) {
+-            uint block=i/TOKENS, column=i%TOKENS;
+-            vec2 x=partial_stats[2*block][column], y=partial_stats[2*block+1][column];
+-            uint at=p.stats+(token0+column)*p.stats_stride+2*(row0/64+block);
++        for(uint i=tid;i<TOKENS;i+=THREADS) {
++            uint column=i;
++            vec2 x=partial_stats[0][column], y=partial_stats[1][column];
++            uint at=p.stats+(token0+column)*p.stats_stride+2*(row0/64);
+             w[at]=floatBitsToUint(x.x+y.x);
+             w[at+1]=floatBitsToUint(max(x.y,y.y));
+         }

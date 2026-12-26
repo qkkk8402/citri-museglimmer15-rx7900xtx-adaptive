@@ -16,20 +16,29 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 ./test.sh
 ```
 
-ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト)
+ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト) ・ [上流の更新手順](docs/usage.md#上流エンジンとコアの更新)
 
-既存の環境を更新する場合も `./build.sh` で再ビルドしてください。adaptive は既定で最大8層をまとめて処理し、GPUポーリングは無効です。RX 7900 XTX の [Terminal-Bench 2.1 測定](RESULTS.md#実行スケジュールの比較) では、従来版に比べてピークVRAM使用量が約1.53 GiB減りました。
+エンジンは 0.4.1、Citri コアは 0.2.1 を使用します。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
 
 ## 起動
 
 [Unsloth の配布ページ](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)で利用条件を確認し、次の 2 ファイルを同じディレクトリに置きます。
 
-- `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`
+- `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`（既定）または `Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf`
 - `dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf`
 
 ```bash
 ./serve.sh --weights-dir "$HOME/models/muse-glimmer-1.5"
 ```
+
+IQ4_XS 版を使う場合は次のように指定します。2行目は同じディレクトリにある既存の `Muse-Glimmer-1.5-30B-refusal-direction.gguf` も適用する起動例です。どちらか一方を実行してください。
+
+```bash
+./serve.sh --quant IQ4_XS
+./serve.sh --quant IQ4_XS --cvec-mode project
+```
+
+既定の adaptive は上流の best-first ツリー検証を使います。`CITRI_TREE=1` で、候補の温度を1.5に固定し最有力経路を先頭に並べる実験版を両量子化で使えます。IQ4_XS で `CITRI_IQ4_TREE=1` を指定すると、上流の8行ツリーとローカルの入力処理シェーダーを組み合わせます。[検証方式と起動例](docs/usage.md#ツリー検証)
 
 ディレクトリを省略すると、リポジトリ直下の `models/` を使います。`models/` がなければ `/usr/local/share/llm-model/muse-glimmer-1.5/` を探します。起動前に、ほかのプロセスが使っている VRAM を確認してください。
 
@@ -40,7 +49,8 @@ API は `http://127.0.0.1:18653/v1` で待ち受けます。認証はありま�
 | オプション | 環境変数 | 既定値 | 用途 |
 |---|---|---|---|
 | `--weights-dir DIR` | `WEIGHTS_DIR` | 上記の探索先 | モデルディレクトリ |
-| `--mode MODE` | `MODE` | `adaptive` | `adaptive` は最大15候補、`fixed` は最大7候補 |
+| `--quant QUANT` | `TARGET_QUANT` | `Q4_K_XL` | ターゲットを `Q4_K_XL` または `IQ4_XS` から選択。ドラフトは共通 |
+| `--mode MODE` | `MODE` | `adaptive` | `adaptive` は対応する経路で最大16行、`fixed` は上流の8行幅に制限 |
 | `--port PORT` | `PORT` | `18653` | ローカルの待ち受けポート（1024～65535） |
 | `--cpus LIST` | `CPUS` | `2-5` | `taskset` に渡す利用可能な CPU 番号 |
 | `--context-size N` | `CONTEXT_SIZE` | `131072` | コンテキスト長。増やすと VRAM 使用量が増える場合があります |

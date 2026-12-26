@@ -1,0 +1,13 @@
+run,task,success,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
+q4-current,fix-git,True,9.817,6,794,87.042,166.749,1192.744
+q4-current,log-summary-date-ranges,True,8.762,3,746,87.961,238.863,1300.394
+q4-current,regex-log,True,24.492,5,2965,122.856,139.667,1177.826
+q4-current,cancel-async-tasks,True,17.379,4,1650,99.596,111.355,1117.169
+q4-current,polyglot-c-py,True,82.812,7,8156,99.692,108.229,1197.403
+q4-current,merge-diff-arc-agi-task,True,17.249,7,2214,132.813,186.089,1162.729
+iq4-current,fix-git,True,15.923,7,1100,72.732,150.203,1005.664
+iq4-current,log-summary-date-ranges,True,9.861,4,795,84.18,181.837,1078.422
+iq4-current,regex-log,False,57.747,16,7007,123.91,143.0,861.727
+iq4-current,cancel-async-tasks,True,40.49,7,4076,103.919,118.77,974.729
+iq4-current,polyglot-c-py,True,62.99,6,6101,97.923,103.596,959.992
+iq4-current,merge-diff-arc-agi-task,True,19.638,4,2312,119.489,153.277,1071.708

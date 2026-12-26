@@ -2,7 +2,7 @@ require_relative 'token-cache'
 
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   path = File.join(ENV.fetch('WEIGHTS_DIR', '/usr/local/share/llm-model/muse-glimmer-1.5'),
-                   'Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf')
+                   "Muse-Glimmer-1.5-30B-UD-#{ENV.fetch('TARGET_QUANT', 'Q4_K_XL')}.gguf")
   Vocab.singleton_class.prepend(CachedTokens)
   vocab = Vocab.open(path)
   cache = vocab.instance_variable_get(:@citri_pieces) or raise 'missing vocabulary cache'
@@ -34,13 +34,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       'overlapping specials in caller order' => [overlapping_specials, "abc#{open_mark}abc#{close_mark}abc".b],
       'tool call history' => [specials, MuseChat.new(tool_messages, tools, 'auto', reasoning: 'low').prompt]
     }
-    tokenize_cases = -> { cases.transform_values { |entries, text| Chat.tokens(vocab, entries, text) } }
+    tokenize_cases = -> { cases.transform_values { |entries, text| Chat.tokens(vocab, Chat.index_specials(entries), text) } }
     expected_cases = tokenize_cases.call
-    run = -> { prompts.map { |text| Chat.tokens(vocab, specials, text) } }
+    run = -> { prompts.map { |text| Chat.tokens(vocab, Chat.index_specials(specials), text) } }
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     expected = run.call
     mid = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    Chat.singleton_class.prepend(IndexedSpecials)
     vocab.instance_variable_set(:@citri_pieces, cache)
     actual = run.call
     finish = Process.clock_gettime(Process::CLOCK_MONOTONIC)

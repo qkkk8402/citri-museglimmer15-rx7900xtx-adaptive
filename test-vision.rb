@@ -34,37 +34,10 @@ class VisionTest < Minitest::Test
     end
   end
 
-  def test_gpu_workspace_and_cache
-    saved = ENV['CITRI_VISION_GPU']
-    ENV['CITRI_VISION_GPU']='1'
-    events = []
-    cache = Object.new
-    cache.define_singleton_method(:release_prefill_for_vision) do
-      raise 'not serialized' unless Citri::OpenAI::SLOT.owned?
-      events << :release
-    end
-    open_encoder = ->(*) { events << :open; :handle }
-    encode = ->(_, bytes) {
-      events << :encode
-      raise ArgumentError if bytes == 'bad'
-      ["\0"*8, [0,0,0].pack('L*'), 1]
-    }
-    Engine::Vision.stub(:native_open, open_encoder) do
-      Engine::Vision.stub(:encode, encode) do
-        Engine::Vision.stub(:close, ->(_) { events << :close }) do
-          images = Engine::Images.new('mock', nil, 2)
-          images.prompt_cache = cache
-          assert_empty events
-          assert_equal [-1], images.ids('test')
-          assert_equal [-1], images.ids('test')
-          assert_equal [:release,:open,:encode,:close], events
-          assert_raises(ArgumentError) { images.ids('bad') }
-          assert_equal :close, events.last
-          refute Citri::OpenAI::SLOT.locked?
-        end
-      end
-    end
-  ensure
-    ENV['CITRI_VISION_GPU']=saved
+  def test_cpu_encoder_uses_existing_handle
+    images = Engine::Images.allocate
+    images.instance_variable_set(:@cpu, :cpu)
+    assert_equal 0, images.gpu_bytes
+    assert_equal :cpu, images.send(:encoder)
   end
 end

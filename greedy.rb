@@ -5,17 +5,21 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     # for greedy verification. Keep the standard proposal ABI and RNG sequence.
     def propose(handle, pos, anchor, width, sampling, rng, min_confidence, adaptive = nil)
       return super if adaptive || !sampling.greedy_throughout?
-      wide = ENV['CITRI_WIDE_MIN']&.to_f if width > 8
+      survival = 1.0
+      scored = 0
       raw = handle.lattice(pos, anchor)
       predecessor = 0
       proposals = []
       (width - 1).times do |i|
-        base = i * 1088
+        if (i - scored) * 1088 == raw.bytesize
+          break if survival < DFlash2::LONG_SURVIVAL
+          raw, scored = handle.rest_lattice, i
+        end
+        base = (i - scored) * 1088
         logits = raw.unpack('e16', offset: base + 64 * (1 + predecessor))
         peak = logits.max
         predecessor = logits.index(peak)
         if min_confidence.positive?
-          cutoff = wide && i >= 7 ? [min_confidence, wide].max : min_confidence
           # Preserve Sampling.distribution's compensated limit and sequential
           # accumulation, including ties and probabilities near the threshold.
           weights = logits.map! { |v| Math.exp(v - peak) }
@@ -25,14 +29,15 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
             total += w
             break if total >= limit
           end
-          break if 1.0 / total < cutoff
+          survival *= 1.0 / total
+          break if scored.zero? && survival < min_confidence
         end
         id = raw.unpack1('e', offset: base + 4 * predecessor).to_i
         rng.rand
         proposals << [id, {id => 1.0}]
         sampling = sampling.after_token(id)
       end
-      wide && proposals.size.between?(8, 9) ? proposals.first(7) : proposals
+      proposals
     end
   end
 end

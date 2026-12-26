@@ -51,30 +51,3 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     end
   end
 end
-
-class Citri::Engine::MuseGlimmer15::RX7900XTX
-  module IndexedSpecials
-    # Muse's delimiters cannot overlap. Only pass possible matches to the
-    # original tokenizer, which still enforces message boundaries and roles.
-    SPECIAL = /<\|[^<>]+\|>/n
-    def tokens(vocab, specials, marked)
-      pair = vocab.instance_variable_get(:@citri_special_index)
-      unless pair && pair.first.equal?(specials)
-        index = {}
-        specials.each do |entry|
-          key = entry[1].b
-          return super unless /\A<\|[^<>]+\|>\z/n.match?(key) && !index.key?(key)
-          index[key] = entry
-        end
-        pair = [specials, index.freeze].freeze
-        vocab.instance_variable_set(:@citri_special_index, pair)
-      end
-      candidates = {}
-      marked.b.delete(Chat::OPEN + Chat::CLOSE).scan(SPECIAL) do |key|
-        entry = pair.last[key]
-        candidates[key] = entry if entry
-      end
-      super(vocab, candidates.values, marked)
-    end
-  end
-end

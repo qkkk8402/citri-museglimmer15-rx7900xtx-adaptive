@@ -14,7 +14,7 @@ cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$@" > "$ROUTER_TEST_OUTPUT"
-printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" > "$ROUTER_TEST_OUTPUT.config"
+printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" "$TARGET_QUANT" > "$ROUTER_TEST_OUTPUT.config"
 STUB
 chmod +x "$fixture/bin/node"
 
@@ -23,6 +23,7 @@ export ROUTER_TEST_OUTPUT="$fixture/actual"
 export WEIGHTS_DIR='models with spaces'
 export MMPROJ='projectors with spaces/mmproj.gguf'
 export PORT=19876
+export TARGET_QUANT=Q4_K_XL
 export MODE=adaptive VISION=off CPUS=2-5 CONTEXT_SIZE=131072
 export CITRI_CVEC='vectors with spaces/env.gguf'
 export CITRI_CVEC_SCALE=0.75
@@ -46,8 +47,8 @@ check_router 'the end' "${args[@]}" --no-models-autoload
 check_router 'the middle' "${args[@]:0:2}" --no-models-autoload "${args[@]:2}"
 
 printf '%s\0' "$PWD" 'other models' 'other projectors/vision.gguf' 19877 "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$launcher_dir/router.mjs" "${args[@]}" > "$fixture/expected"
-printf '%s\0' fixed cpu 0-1 65536 > "$fixture/expected.config"
-check_router 'startup options' --mode fixed --vision cpu --port 19877 --no-models-autoload \
+printf '%s\0' fixed cpu 0-1 65536 IQ4_XS > "$fixture/expected.config"
+check_router 'startup options' --quant IQ4_XS --mode fixed --vision cpu --port 19877 --no-models-autoload \
     --weights-dir 'other models' --mmproj 'other projectors/vision.gguf' --cpus 0-1 --context-size 65536 "${args[@]}"
 cmp "$fixture/expected.config" "$ROUTER_TEST_OUTPUT.config"
 
@@ -70,6 +71,7 @@ check_invalid() {
 }
 check_invalid --port 65536
 check_invalid --context-size 0
+check_invalid --quant unknown
 check_invalid --mode other
 check_invalid --vision other
 check_invalid --weights-dir
@@ -99,5 +101,10 @@ printf '%s\0' "$launcher_dir" "$caller_dir/other projectors/vision.gguf" 19877 c
 "$launcher_dir/serve.sh" --mode fixed --vision cpu --port 19877 \
     --weights-dir 'other models' --mmproj 'other projectors/vision.gguf' --cpus 0-1 --context-size 65536 "${args[@]}"
 cmp "$fixture/expected" "$ROUTER_TEST_OUTPUT"
+
+iq="${target/Q4_K_XL/IQ4_XS}"
+printf fixture > "$iq"
+TARGET_QUANT=IQ4_XS "$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models' "${args[@]}"
+grep -Fzxq "$iq" "$ROUTER_TEST_OUTPUT"
 
 printf 'Launcher tests passed\n'

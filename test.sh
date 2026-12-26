@@ -38,14 +38,19 @@ for file in build/optimized/*.spv; do spirv-val --target-env vulkan1.3 "$file"; 
 minitest=("$sysroot"/usr/lib/ruby/gems/3.3.0/gems/minitest-*/lib)
 for mode in engine adaptive; do
     args=(ruby3.3 --disable-gems -Ibuild/"$mode"/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./xtx)
-    "${args[@]}" test-tails.rb
+    if [[ ${TEST_CVEC:-0} == 1 ]]; then "${args[@]}" test-quant.rb; fi
     "${args[@]}" -I"${minitest[0]}" test-vision.rb
     if [[ $mode == adaptive ]]; then
         "${args[@]}" test-adaptive.rb
         CITRI_XTX_GROUP_LAYERS=4 "${args[@]}" test-adaptive.rb
+        "${args[@]}" test-tails.rb
+        TARGET_QUANT=IQ4_XS CITRI_IQ4_PREFILL=1 "${args[@]}" test-tails.rb
+        "${args[@]}" -I"${minitest[0]}" test-tree.rb
         "${args[@]}" test-greedy.rb
-        "${args[@]}" test-prefix.rb
         if [[ ${TEST_CVEC:-0} == 1 ]]; then
+            CITRI_IQ4_ROWS16=1 "${args[@]}" test-rows16.rb
+            CITRI_IQ4_PREFILL=1 "${args[@]}" test-prefill.rb
+            CITRI_IQ4_ROWS16=1 "${args[@]}" test-quant.rb
             "${args[@]}" test-cvec.rb
             "${args[@]}" test-token-cache.rb 2> "$TMPDIR/token-cache.log" || { tail -20 "$TMPDIR/token-cache.log" >&2; exit 1; }
         fi

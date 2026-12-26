@@ -4,21 +4,42 @@
 
 ## ビルドとテスト
 
-`build.sh` は Ruby 3.3、Shaderc、Vulkan開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン、コア、llama.cpp と Ruby ライブラリは [fetch-pr2.sh](../fetch-pr2.sh) でバージョンを固定し、SHA-256 を確認します。ビルドの並列度は `./build.sh --jobs 4` または `JOBS=4 ./build.sh` で指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。`build/` にないソースやライブラリのアーカイブはダウンロードします。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
+`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン 0.4.1 は [engine.lock](../engine.lock)、コア 0.2.1 は [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `fetch.sh` が行い、`compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
 
 ビルド前でも `./test.sh --router-only` でランチャーの引数処理をテストできます。`./build.sh --help` と `./test.sh --help` で利用可能なオプションを確認できます。
 
-## GPUの実行設定
+## 上流エンジンとコアの更新
 
-更新後は `./build.sh` と `./test.sh --cvec` を実行し、サーバーを再起動してください。設定を省略すると adaptive は最大8層、fixed は4層ずつ処理します。どちらもドラフトのKV処理の変更を含みます。
+最初のビルド後、`./check-upstream.sh [engineSHA [coreSHA]]` で候補の組み合わせを検査できます。省略したコミットはロックファイルの固定値を使います。
 
-| 起動例 | 動作 |
-|---|---|
-| `./serve.sh` | 既定の adaptive、最大8層、ポーリング無効 |
-| `CITRI_XTX_GROUP_LAYERS=4 ./serve.sh` | adaptive のグループ幅だけを従来の4層に戻す |
-| `CITRI_XTX_POLL=1 ./serve.sh` | 短いGPU処理でCPUが完了を繰り返し確認する |
+```bash
+./check-upstream.sh
+engine=$(git ls-remote https://github.com/kazuho/citri-museglimmer15-rx7900xtx HEAD | cut -f1)
+core=$(git ls-remote https://github.com/kazuho/citri HEAD | cut -f1)
+./check-upstream.sh "${engine:?上流エンジンの取得に失敗しました}" "${core:?上流コアの取得に失敗しました}"
+```
 
-adaptive のグループ幅には `4` または `8` を指定できます。ポーリングは `1` のときだけ有効です。[実測](../RESULTS.md#実行スケジュールの比較) ではCPU負荷が増え、デコード速度は改善しなかったため、通常は無効を推奨します。
+検査は通常ビルドと同じパッチ処理を使い、ロックファイルや稼働中のビルドの変更なしに実行できます。成功したら上流の差分と取得元を確認し、出力されたコミットと SHA-256 を対応するロックファイルに反映します。サーバーを停止し、`./build.sh` と `./test.sh` を実行します。再起動後に `python3 smoke.py` で確認します。
+
+## ツリー検証
+
+adaptive の既定はエンジン 0.4.1 の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。サンプリングのペナルティがある場合は直列候補を使います。`--mode fixed` は上流の候補選択で検証幅を8行に制限します。検証幅には先頭の起点を含みます。
+
+```bash
+CITRI_TREE=1 ./serve.sh --quant Q4_K_XL
+CITRI_TREE=1 ./serve.sh --quant IQ4_XS
+CITRI_IQ4_TREE=1 ./serve.sh --quant IQ4_XS
+```
+
+`CITRI_TREE=1` は、以前の計測で BFS と呼んだ実験版の best-first です。temperature 0 かつペナルティなしで、候補スコアを温度1.5で正規化し、最有力経路を行の先頭に並べます。コンテキストの空きに応じて最大16行を使います。`CITRI_TREE_LIMIT8=1` で8行に制限できます。
+
+IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既定上限を8行に設定します。両方を指定すると実験版の候補選択が優先されます。IQ4_XS では、どちらの指定でもローカルの16行シェーダーと入力処理を有効にします。cvec も併用できます。演算順や候補選択の違いで、同じ入力でも生成文が変わることがあります。
+
+## 入力処理とGPU待機
+
+`CITRI_IQ4_PREFILL=1 ./serve.sh --quant IQ4_XS` でIQ4_XS向けの入力シェーダーを試せます。ツリーのオプションと併用して入力シェーダーを従来の経路に戻すには `CITRI_IQ4_PREFILL=0` を指定します。`CITRI_AGENT_TAIL16=1` は短い入力末尾を最大16行で処理する手動設定です。
+
+短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。テキスト断片のローカルLRUも使う場合は `CITRI_PIECE_CACHE=1` を指定します。
 
 ## テキストリクエスト
 
@@ -76,6 +97,17 @@ OpenAI 互換の `/v1/chat/completions` で、ユーザーメッセージの `co
 
 GPU メモリが不足する場合は `./serve.sh --vision cpu` または `VISION=cpu ./serve.sh` を使用してください。[画像処理の実装と検証](implementation.md#画像処理と-vram)
 
+## 実験用の最適化
+
+以下の設定は制御ベクトルの有無にかかわらず指定できます。
+
+| 環境変数 | 動作 |
+|---|---|
+| `CITRI_PIECE_CACHE=1` | 通常テキスト断片のトークン化結果を再利用 |
+| `CITRI_FAST_GREEDY=1` | 貪欲サンプリング時の直列候補選択を簡略化 |
+| `CITRI_AGENT_TAIL16=1` | adaptive の短い入力末尾の処理幅を最大 16 行に設定 |
+| `CITRI_XTX_GROUP_LAYERS=4` | adaptive のグループあたりの層数を既定の 8 から 4 へ変更 |
+
 ## Muse Glimmer 1.5 の制御ベクトル
 
 `Muse-Glimmer-1.5-30B-refusal-direction.gguf` をモデルと同じディレクトリに置きます。
@@ -109,6 +141,6 @@ CLI 指定がなく、`CITRI_CVEC` が未設定または空なら制御ベクト
 制御ベクトルなしで比較する場合は `CITRI_CVEC='' ./serve.sh` としてください。
 
 実モデルとベクトルを使ったグラフ構築テストは
-`./test.sh --cvec` または `TEST_CVEC=1 ./test.sh` で実行できます。モデルの場所は `WEIGHTS_DIR` で指定できます。
+`./test.sh --cvec` または `TEST_CVEC=1 ./test.sh` で実行できます。モデルの場所は `WEIGHTS_DIR` で指定できます。IQ4_XS 版では `TARGET_QUANT=IQ4_XS ./test.sh --cvec` を実行します。制御ベクトルの層対応とグラフのディスパッチ引数を GPU を使わずに検査します。
 
 投影とエージェント向け最適化の詳細は [実装資料](implementation.md#制御ベクトルの実装) を参照してください。

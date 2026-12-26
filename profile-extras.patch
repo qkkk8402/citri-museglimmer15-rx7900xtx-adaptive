@@ -1,0 +1,51 @@
+--- a/src/compute.c
++++ b/src/compute.c
+@@ -72,6 +72,8 @@
+     VkQueryPool timers;
+     float timestamp_ns;
+     uint32_t timed_dispatches;
++    int profile_extras;
++    uint32_t extra_counts[EXTRA_COMMANDS];
+     VkFence done; /* the completion of runs that this arena starts */
+     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+ };
+@@ -471,6 +473,9 @@
+         if (!wide && (width[0] < '2' || width[0] > '8' || width[1])) { rc = VK_ERROR_INITIALIZATION_FAILED; goto fail; }
+         c->profile_mode = wide ? 20 : modes[width[0] - '2'];
+     }
++    const char *extras = getenv("CITRI_PROFILE_EXTRAS");
++    c->profile_extras = extras && strcmp(extras, "1") == 0;
++    if (c->profile_extras) c->profile_mode = -1;
+     c->timestamp_ns = timestamps ? props.limits.timestampPeriod : 0;
+     if (timestamps && (profile_decode || getenv("CITRI_PROFILE") || c->profile_mode)) {
+         VkQueryPoolCreateInfo query = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+@@ -1083,6 +1088,8 @@
+ int citri_finish(Compute *c) {
+     if (c->invalid_transfer) return VK_ERROR_INITIALIZATION_FAILED;
+     barrier(c, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++    if (c->profile_extras && c->recording_mode >= 2)
++        c->extra_counts[c->recording_mode - 2] = c->timed_dispatches;
+     return vkEndCommandBuffer(c->cmd);
+ }
+ 
+@@ -1179,6 +1186,11 @@
+     if (rc != VK_SUCCESS) return rc;
+     c->cmd = c->extra[slot];
+     c->recording_mode = (int)slot + 2;
++    // Each extra schedule resets and reuses this context's query pool.
++    if (c->profile_extras) {
++        c->profile_mode = c->recording_mode;
++        c->timed_dispatches = 0;
++    }
+     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     rc = vkBeginCommandBuffer(c->cmd, &begin);
+     if (rc == VK_SUCCESS && c->profile_mode == c->recording_mode && c->timers)
+@@ -1233,6 +1245,8 @@
+             VkCommandBuffer cmd = mode >= 2 ? c->extra[mode-2] :
+                                   mode == 1 ? c->prompt_cmd : (c->decode_cmd ? c->decode_cmd : c->cmd);
+             if (!cmd) return VK_ERROR_INITIALIZATION_FAILED;
++            if (c->profile_extras)
++                c->timed_dispatches = mode >= 2 ? c->extra_counts[mode - 2] : 0;
+             cmds[total++] = cmd;
+         }
+     }

@@ -43,6 +43,6 @@ if (( ${#packages[@]} == 0 )); then
     exit 1
 fi
 for pkg in "${packages[@]}"; do dpkg-deb -x "$pkg" sysroot; done
-bash fetch-pr2.sh
-bash compile-pr2.sh
+bash fetch.sh
+bash compile.sh
 bash optimize.sh

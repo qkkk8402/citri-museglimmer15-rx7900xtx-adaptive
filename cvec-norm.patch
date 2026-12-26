@@ -1,37 +1,37 @@
 --- a/norm_scalar.comp
 +++ b/norm_scalar.comp
-@@ -22,9 +22,11 @@
- // residual stream out, or 0; norm_weight: the next norm's weight, or 0 for
- // none; qx: the Q8 out; post_eps, eps: the two norms' epsilons as float
- // bits (eps 0: no norm); width: a multiple of 32, at most 8,192.
-+// control: a row of width floats followed by its fp32 scale, projected out
-+// of the new residual stream before the next norm's statistics, or 0.
+@@ -25,13 +25,15 @@
  // Prompt rows (verification windows, the drafter's block): workgroup row y
  // is token row y, and the token-local operands advance by their strides.
--layout(push_constant) uniform Params { uint branch,branch_weight,residual,sum,norm_weight,qx,post_eps,eps,width,
-+layout(push_constant) uniform Params { uint branch,branch_weight,residual,sum,norm_weight,qx,post_eps,eps,width,control,
-     branch_stride,residual_stride,sum_stride,qx_stride; } p;
+ // packed: unless 0, the activations of this many tokens lie together at qx
+-// (see muse_rows).
++// (see muse_rows). control: a row of width floats followed by its fp32
++// scale, projected out of the residual before the next norm, or 0.
+ layout(push_constant) uniform Params { uint branch,branch_weight,residual,sum,norm_weight,qx,post_eps,eps,width,
+-    branch_stride,residual_stride,sum_stride,qx_stride,packed; } p;
++    branch_stride,residual_stride,sum_stride,qx_stride,packed,control; } p;
  uint branch, residual, sum, qx;
- #ifndef MAX_PARTS
-@@ -32,6 +34,7 @@
- #endif
+ #define MAX_PARTS 8
  #define MAX_BLOCKS 256
  shared float block_sum[MAX_BLOCKS], block_peak[MAX_BLOCKS];
 +shared float control_sum[16];
  
  float readf(uint at) { return uintBitsToFloat(w[at]); }
  // Round to FP16 precision with ties to even, as decode.comp's half_rtne.
-@@ -98,10 +101,27 @@
+@@ -95,14 +97,28 @@
+         inv=inversesqrt(reduce_blocks(blocks).x/float(p.width)+uintBitsToFloat(p.post_eps));
+     }
+     [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
+-        uint at=1024*k+tid;
          float y=x[k];
          if(p.branch!=0) y+=v[k]*inv;
          v[k]=y;
--        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*norm_weight(min(1024*k+tid,p.width-1))),32);
+-        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*weight[k]),32);
 -        if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
      }
 -    barrier();
 +    if(p.control!=0) {
-+        float direction[MAX_PARTS];
-+        float local=0;
++        float direction[MAX_PARTS], local=0;
 +        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
 +            uint at=1024*k+tid;
 +            direction[k]=at<p.width ? readf(p.control+at) : 0.0;
@@ -41,25 +41,24 @@
 +        if((tid&63u)==0) control_sum[tid>>6]=wave;
 +        barrier();
 +        float dot=0;
-+        [[unroll]] for(uint w=0;w<16;w++) dot+=control_sum[w];
++        [[unroll]] for(uint i=0;i<16;i++) dot+=control_sum[i];
 +        float coefficient=dot*readf(p.control+p.width);
 +        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
 +            uint at=1024*k+tid;
 +            if(at<p.width) v[k]-=coefficient*direction[k];
 +        }
 +    }
-+    // Group tails only materialize the residual. No Q8 statistics or barrier.
+     // Without qx, the unit is a residual addition: it writes the sum only.
      if(p.qx==0) {
          [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
-             uint i=1024*k+tid;
-@@ -109,6 +129,13 @@
+@@ -111,6 +127,13 @@
          }
          return;
      }
 +    [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
 +        uint at=1024*k+tid;
 +        float y=v[k];
-+        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*norm_weight(min(1024*k+tid,p.width-1))),32);
++        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*weight[k]),32);
 +        if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
 +    }
 +    barrier();

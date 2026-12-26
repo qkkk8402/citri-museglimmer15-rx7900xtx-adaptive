@@ -8,6 +8,7 @@ Usage: ./serve.sh [OPTIONS]
 Start a local Muse Glimmer 1.5 API server.
 
   --weights-dir DIR      Directory containing the target and draft GGUFs (WEIGHTS_DIR)
+  --quant QUANT         Q4_K_XL (default) or IQ4_XS (TARGET_QUANT)
   --mode adaptive|fixed  DFlash mode (MODE, default adaptive)
   --port PORT           Loopback port 1024–65535 (PORT, default 18653)
   --cpus LIST           CPU affinity for taskset (CPUS, default 2-5)
@@ -20,6 +21,10 @@ Start a local Muse Glimmer 1.5 API server.
   --control-vector-scaled FILE:SCALE
   --control-vector-layer-range FIRST LAST
   -h, --help            Show this help
+
+Experimental adaptive modes:
+  CITRI_TREE=1          Experimental best-first policy on both quantizations
+  CITRI_IQ4_TREE=1      Upstream tree with IQ4_XS kernels and an eight-row default
 
 Command-line settings override their environment variables.
 Relative weights and projector paths are resolved from the caller's directory.
@@ -41,9 +46,10 @@ while (( $# )); do
             (( router == 0 )) || argument_error 'Duplicate --no-models-autoload'
             router=1
             ;;
-        --weights-dir|--mode|--port|--cpus|--context-size|--vision|--mmproj)
+        --weights-dir|--quant|--mode|--port|--cpus|--context-size|--vision|--mmproj)
             case "$1" in
                 --weights-dir) setting=WEIGHTS_DIR ;;
+                --quant) setting=TARGET_QUANT ;;
                 --mode) setting=MODE ;;
                 --port) setting=PORT ;;
                 --cpus) setting=CPUS ;;
@@ -73,6 +79,11 @@ while (( $# )); do
     shift
 done
 
+export TARGET_QUANT=${TARGET_QUANT:-Q4_K_XL}
+case "$TARGET_QUANT" in
+    Q4_K_XL|IQ4_XS) ;;
+    *) argument_error '--quant must be Q4_K_XL or IQ4_XS' ;;
+esac
 case "${MODE:-adaptive}" in
     adaptive) engine=build/adaptive/lib ;;
     fixed) engine=build/engine/lib ;;
@@ -93,7 +104,7 @@ if [[ -z ${WEIGHTS_DIR:-} && ! -d "$weights" && -d /usr/local/share/llm-model/mu
 fi
 if [[ $weights != /* ]]; then weights="$start_dir/$weights"; fi
 if [[ -n ${MMPROJ:-} && $MMPROJ != /* ]]; then export MMPROJ="$start_dir/$MMPROJ"; fi
-target="$weights/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+target="$weights/Muse-Glimmer-1.5-30B-UD-${TARGET_QUANT}.gguf"
 draft="$weights/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
 for file in "$target" "$draft"; do
     [[ -f "$file" && -r "$file" && -s "$file" ]] ||
@@ -101,14 +112,31 @@ for file in "$target" "$draft"; do
 done
 [[ -x sysroot/usr/bin/ruby3.3 && -d "$engine" ]] || { echo 'Run ./build.sh first.' >&2; exit 1; }
 source portable-env.sh
-export PORT=${PORT:-18653} CITRI_XTX_KEEP=1 CITRI_XTX_TAILS=1 CITRI_WIDE_MIN=0.65
-export CITRI_XTX_SPV="$PWD/build/optimized" CITRI_TILE_ROWS=64 CITRI_TILE_TOKENS=128
-export CITRI_RING_SLACK=512 CITRI_MUSE_VERIFY_ROWS=1 OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
-for suffix in '' _swiglu; do
-    for width in 2 4 8; do
-        [[ -s "$CITRI_XTX_SPV/muse_verify_rows${suffix}$width.spv" ]] || { echo 'Run ./build.sh first' >&2; exit 1; }
+export PORT=${PORT:-18653} CITRI_XTX_TAILS=1
+export CITRI_XTX_SPV="$PWD/build/optimized"
+export CITRI_MUSE_VERIFY_ROWS=1 OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
+if [[ ${CITRI_TREE:-0} == 1 && ${MODE:-adaptive} != adaptive ]]; then
+    argument_error 'CITRI_TREE=1 requires adaptive mode'
+fi
+if [[ ${CITRI_TREE:-0} == 1 && $TARGET_QUANT == IQ4_XS ]]; then
+    export CITRI_IQ4_TREE=1
+fi
+if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_TREE:-0} == 1 ]]; then
+    export CITRI_IQ4_ROWS16=1
+    export CITRI_XTX_POLL=${CITRI_XTX_POLL:-1}
+    if [[ ${CITRI_TREE:-0} != 1 ]]; then export CITRI_TREE_LIMIT8=${CITRI_TREE_LIMIT8:-1}; fi
+    export CITRI_IQ4_PREFILL=${CITRI_IQ4_PREFILL:-1}
+fi
+if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_PREFILL:-0} == 1 ]]; then
+    for shader in iq4_prefill_{128,192}{,_swiglu}; do
+        [[ -s "$CITRI_XTX_SPV/$shader.spv" ]] || { echo "Missing $shader. Run ./build.sh first." >&2; exit 1; }
     done
-done
+fi
+if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_ROWS16:-0} == 1 ]]; then
+    for shader in muse_verify_rows16 muse_verify_rows_swiglu16; do
+        [[ -s "$CITRI_XTX_SPV/$shader.spv" ]] || { echo "Missing $shader. Run ./build.sh first." >&2; exit 1; }
+    done
+fi
 mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp"
 exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server.rb "$target" "$draft" "${backend_args[@]}"

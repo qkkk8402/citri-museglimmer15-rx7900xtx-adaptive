@@ -3,7 +3,7 @@ require_relative 'vision'
 require 'rack'
 require 'rackup'
 require 'citri/engine/museglimmer15/rx7900xtx'
-require_relative 'xtx' if ENV['CITRI_XTX_KEEP'] == '1'
+
 
 class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
   def properties
@@ -66,9 +66,10 @@ abort 'expected an unprivileged port' unless managed || (1024..65535).cover?(por
 require_relative "cvec"
 LocalGlimmer::ControlVector.install(ARGV.drop(2), File.dirname(ARGV.first))
 vision = VisionConfig.configure(ARGV.fetch(0))
+require_relative 'xtx'
 backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
 warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'
-engine = LocalGlimmer.new(model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
+engine = LocalGlimmer.new(recode: ENV['TARGET_QUANT'] != 'IQ4_XS', model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
                           model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
                           reasoning: 'low', temperature: 0.0, cache_storage: :ram, cache_size: 4096)
 begin

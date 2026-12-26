@@ -1,0 +1,2 @@
+run,task,success,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
+iq4-old-regex,regex-log,False,58.764,16,7007,121.734,142.989,749.495

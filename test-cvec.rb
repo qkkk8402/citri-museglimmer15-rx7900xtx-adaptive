@@ -6,7 +6,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       @directory = directory
       @path = File.join(directory, ControlVector::FILE)
       @vector = GGUF.new(@path)
-      @model = GGUF.new(File.join(directory, 'Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf'))
+      quant = ENV.fetch('TARGET_QUANT', 'Q4_K_XL')
+      @model = GGUF.new(File.join(directory, "Muse-Glimmer-1.5-30B-UD-#{quant}.gguf"), recode: quant == 'Q4_K_XL')
     end
 
     def run
@@ -70,17 +71,31 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       branch_weights = layers.to_h do |layer|
         [weights.fetch("blk.#{layer}.post_ffw_norm.weight").first, layer]
       end
-      units = graph.instance_variable_get(:@norm_units)
-      projections = units.filter_map do |_, _, _, params|
-        next unless params.size == 10
-        [branch_weights.fetch(params[1]), params.fetch(9)]
+      kernels = graph.instance_variable_get(:@prompt_kernels)
+      norm = kernels.fetch(['muse_norm_scalar', nil, nil])
+      dispatches = graph.instance_variable_get(:@dispatches)
+      projections = dispatches.filter_map do |kernel, _, params|
+        next unless kernel == norm && params[14].positive?
+        [branch_weights.fetch(params[1]), params[14]]
       end
       expected_fused = expected_layers - [fallback]
       unless projections.map(&:first) == expected_fused
         raise "group #{layers}: expected fused layers #{expected_fused}, got #{projections.map(&:first)}"
       end
 
-      standalone = graph.instance_variable_get(:@dispatches).select { |kernel, _, params| kernel == 0 && params[0] == 43 }
+      [8, 16].each do |width|
+        _, _, schedule = graph.instance_variable_get(:@verify).fetch(width)
+        prompt_projections = schedule.filter_map do |kernel, packed, _, rows|
+          next unless kernel == norm
+          params = packed.unpack('L16')
+          next unless params[14].positive?
+          raise "width #{width}: invalid norm dispatch" unless rows == width && [0, width].include?(params[13])
+          [branch_weights.fetch(params[1]), params[14]]
+        end
+        raise "width #{width}: control-vector mapping differs from decode" unless prompt_projections == projections
+      end
+
+      standalone = dispatches.select { |kernel, _, params| kernel == 0 && params[0] == 43 }
       if fallback
         raise "group #{layers}: expected one fallback projection" unless standalone.size == 1
         _, count, (_, residual, offset, width) = standalone.first
