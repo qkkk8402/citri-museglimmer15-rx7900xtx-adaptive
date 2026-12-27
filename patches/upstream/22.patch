@@ -1,0 +1,117 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+index a6fd1a6..eb2d77e 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -52,16 +52,16 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       super.tap { |route| @tiled = true if @batch == 16 && route == :tile }
+     end
+ 
+-    # Up to eight token rows, the attention gate's projection runs beside
+-    # attention instead of with Q, K and V: only the merge after attention
+-    # reads the gate. Sixteen rows gain from it only over full caches.
++    # In verification windows (up to sixteen token rows), the attention gate's
++    # projection runs beside attention instead of with Q, K and V: only the
++    # merge after attention reads the gate.
+     # It precedes attention here, without a barrier, so that placement keeps
+     # the operands of both apart; schedule_prompt_attention swaps the two.
+     def prompt_operations
+       @gates_beside_attention = {}
+       return super unless @batch.between?(2, 16)
+       ops = super.dup
+-      ops.select { |kernel, _, args| kernel == 1 && (@batch <= 8 || args[10].zero?) }.each do |attention|
++      ops.select { |kernel, _, _| kernel == 1 }.each do |attention|
+         at = ops.index { |op| op.equal?(attention) }
+         gate = ops[at+1][2][2]
+         from = ops[0...at].rindex { |kernel, _, args| kernel.is_a?(Integer) && kernel >= KERNELS.size && args[2] == gate }
+diff --git a/shaders/muse_verify_f16.comp b/shaders/muse_verify_f16.comp
+index e354d40..72b062c 100644
+--- a/shaders/muse_verify_f16.comp
++++ b/shaders/muse_verify_f16.comp
+@@ -33,20 +33,6 @@ void main() {
+     uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID, tid=gl_LocalInvocationIndex;
+     uint chunks=p.cols/CHUNK, row0=gl_WorkGroupID.x*16;
+ 
+-    for(uint i=tid;i<256;i+=32*KSPLIT) layout_probe[i]=float16_t(i);
+-    barrier();
+-    bool expected;
+-    {
+-        MAT(float16_t,gl_MatrixUseAccumulator) index;
+-        MAT(float16_t,gl_MatrixUseB) bindex;
+-        coopMatLoad(index,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
+-        coopMatLoad(bindex,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
+-        bool ok=index.length()==8 && bindex.length()==16;
+-        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2*i+lane/16)*16+lane%16;
+-        for(uint e=0;e<16 && ok;e++) ok=uint(bindex[e])==e*16+lane%16;
+-        expected=subgroupAll(ok);
+-    }
+-
+     // B element e of lane l is column (token) l%16, row (input) e: lane l
+     // reads sixteen consecutive activations of token l%16.
+     uint token=lane%16, x_row=p.x+token*p.cols;
+@@ -69,10 +55,21 @@ void main() {
+         }
+     }
+ 
+-    barrier();
++    for(uint i=tid;i<256;i+=32*KSPLIT) layout_probe[i]=float16_t(i);
+     [[unroll]] for(uint i=0;i<8;i++) reduced[wave*256+(2*i+lane/16)*16+lane%16]=floatBitsToUint(acc[i]);
+     barrier();
+     if(wave!=0) return;
++    bool expected;
++    {
++        MAT(float16_t,gl_MatrixUseAccumulator) index;
++        MAT(float16_t,gl_MatrixUseB) bindex;
++        coopMatLoad(index,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
++        coopMatLoad(bindex,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
++        bool ok=index.length()==8 && bindex.length()==16;
++        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2*i+lane/16)*16+lane%16;
++        for(uint e=0;e<16 && ok;e++) ok=uint(bindex[e])==e*16+lane%16;
++        expected=subgroupAll(ok);
++    }
+     float poison=expected ? 0.0 : uintBitsToFloat(0x7fc00000u);
+     [[unroll]] for(uint i=0;i<8;i++) {
+         uint r=2*i+lane/16, row=row0+r;
+diff --git a/shaders/muse_verify_int8.comp b/shaders/muse_verify_int8.comp
+index 6280d83..8c102b6 100644
+--- a/shaders/muse_verify_int8.comp
++++ b/shaders/muse_verify_int8.comp
+@@ -65,18 +65,6 @@ void main() {
+     uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID, tid=gl_LocalInvocationIndex;
+     uint blocks=p.cols/32, groups=blocks/8;
+ 
+-    for(uint i=tid;i<256;i+=32*KSPLIT) layout_probe[i]=int32_t(i);
+-    barrier();
+-    bool expected;
+-    {
+-        MAT(int32_t,gl_MatrixUseAccumulator) index;
+-        MAT(int8_t,gl_MatrixUseA) aindex;
+-        coopMatLoad(index,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
+-        bool ok=index.length()==8 && aindex.length()==16;
+-        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2*i+lane/16)*16+lane%16;
+-        expected=subgroupAll(ok);
+-    }
+-
+     uint row=lane%16, base;
+     uint weight=weight_row(row,base), strip_row=weight%16, strip=base+weight/16*(blocks*66);
+     // Lane l's factors are row l%16's; its code sums token l%16's.
+@@ -130,10 +118,19 @@ void main() {
+         }
+     }
+ 
+-    barrier();
++    for(uint i=tid;i<256;i+=32*KSPLIT) layout_probe[i]=int32_t(i);
+     [[unroll]] for(uint i=0;i<8;i++) reduced[wave*256+(2*i+lane/16)*16+lane%16]=floatBitsToUint(acc[i]);
+     barrier();
+     if(wave!=0) return;
++    bool expected;
++    {
++        MAT(int32_t,gl_MatrixUseAccumulator) index;
++        MAT(int8_t,gl_MatrixUseA) aindex;
++        coopMatLoad(index,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
++        bool ok=index.length()==8 && aindex.length()==16;
++        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2*i+lane/16)*16+lane%16;
++        expected=subgroupAll(ok);
++    }
+ #ifndef SWIGLU
+     if(p.stats!=0 && gl_WorkGroupID.x==0) for(uint i=lane;i<64*p.tokens;i+=32) w[p.stats+i]=0;
+ #endif

@@ -1,0 +1,68 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx.rb b/lib/citri/engine/museglimmer15/rx7900xtx.rb
+index 6aead1c..7e2d97b 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx.rb
+@@ -218,7 +218,7 @@ def complete(prepared, request, limit, timings)
+     finish = lambda do
+       if call_bytes
+         body = call_bytes.force_encoding('UTF-8').scrub
+-        if (call = conversation.parse_call(body))
++        if (call = conversation.parse_call(body, call_recipient))
+           body = ''
+           found = [call]
+         elsif @tolerant_tool_calls
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_chat.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_chat.rb
+index faa2776..ad3a8e5 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_chat.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_chat.rb
+@@ -96,11 +96,15 @@ def prompt
+     end
+ 
+     # A function call from the body of a message to a tool recipient, or nil
+-    # when it does not parse or names no known function.
+-    def parse_call(text)
++    # when it does not parse or names no known function. A name that differs
++    # from the recipient's only in its namespace (to=shell with "shell.shell"
++    # or "functions.shell") takes the recipient's: the header and the body
++    # name the same tool. llama.cpp's grammar writes the recipient's name there.
++    def parse_call(text, recipient = nil)
+       match = %r{\A\s*<atem:function_calls>\s*<atem:invoke name="([^"]*)">\s*(.*?)\s*</atem:invoke>\s*</atem:function_calls>\s*\z}m.match(text)
+       return unless match
+       name = unescape(match[1])
++      name = recipient if !@schemas.key?(name) && @schemas.key?(recipient) && name.split('.').last == recipient.split('.').last
+       return unless @schemas.key?(name)
+       args, rest = arguments(name, match[2], %r{\A<atem:parameter name="([^"]*)">(.*?)</atem:parameter>\s*}m)
+       function_call(name, args) if rest.empty?
+diff --git a/test/muse_chat_test.rb b/test/muse_chat_test.rb
+index f056d43..bc8aaf3 100644
+--- a/test/muse_chat_test.rb
++++ b/test/muse_chat_test.rb
+@@ -52,6 +52,18 @@ def test_parse_call
+     assert_equal({'city'=>'New & York', 'days'=>3}, JSON.parse(call.dig(:function, :arguments)))
+     assert_nil chat.parse_call(%(<atem:function_calls>\n<atem:invoke name="other">\n</atem:invoke>\n</atem:function_calls>))
+     assert_nil chat.parse_call('not a call')
++    # A name that differs from the recipient's only in its namespace takes the recipient's.
++    %w[get_weather.get_weather functions.get_weather].each do |written|
++      call = chat.parse_call(block(invoke(written)), 'get_weather')
++      assert_equal ['get_weather', {'city'=>'Paris'}], [call.dig(:function, :name), JSON.parse(call.dig(:function, :arguments))]
++      assert_nil chat.parse_call(block(invoke(written)))
++    end
++    assert_nil chat.parse_call(block(invoke('get_weather.other')), 'get_weather')
++    assert_nil chat.parse_call(block(invoke('other.other')), 'other')
++    namespaced = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}],
++                                                                  [{'type'=>'function', 'function'=>{'name'=>'functions.get_time', 'parameters'=>WEATHER.dig('function', 'parameters')}}],
++                                                                  'auto', reasoning: 'low')
++    assert_equal 'functions.get_time', namespaced.parse_call(block(invoke('get_time')), 'functions.get_time').dig(:function, :name)
+   end
+ 
+   def invoke(name = 'get_weather', city = 'Paris')
+@@ -204,6 +216,9 @@ def test_tolerant_tool_calls_are_an_option
+     pieces = ['assistant to=get_weather', body]
+     choice = reply([0, BODY, 1], pieces, tools: [WEATHER])
+     assert_equal [body, nil, 'stop'], [*choice['message'].values_at('content', 'tool_calls'), choice['finish_reason']]
++    # Without the option too, a name with the recipient's under a namespace is the recipient's.
++    choice = reply([0, BODY, 1], ['assistant to=get_weather', block(invoke('get_weather.get_weather'))], tools: [WEATHER])
++    assert_equal ['get_weather', 'tool_calls'], [choice.dig('message', 'tool_calls', 0, 'function', 'name'), choice['finish_reason']]
+     choice = reply([0, BODY, 1], pieces, tools: [WEATHER], tolerant: true)
+     calls = choice['message']['tool_calls']
+     assert_equal ['Two cities.', 'tool_calls'], [choice['message']['content'], choice['finish_reason']]

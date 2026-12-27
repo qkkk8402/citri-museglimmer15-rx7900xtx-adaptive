@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.patch whitespace=-blank-at-eol
+# Unified diff context lines can precede a Makefile recipe tab with a space.
+patches/upstream/*.patch whitespace=-blank-at-eol,-space-before-tab

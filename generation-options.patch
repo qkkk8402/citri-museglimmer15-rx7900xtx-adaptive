@@ -1,0 +1,113 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+@@ -105,7 +105,15 @@
+ 
+     attr_accessor :workspace_bytes
+ 
++    # The CU grid and its shader must always use the same tile shape.
++    CU_TILE64 = ENV['CITRI_CU_TILE64'] != '0'
++    VERIFY_OPT = ENV['CITRI_VERIFY_OPT'] != '0'
++
+     def shader_path(name)
++      if (!CU_TILE64 && %w[muse_matrix_int8_64 muse_matrix_swiglu_64].include?(name)) ||
++         (!VERIFY_OPT && %w[muse_verify_int8 muse_verify_swiglu muse_verify_f16].include?(name))
++        return File.join(ROOT, '..', 'optimized', 'upstream', "#{name}.spv")
++      end
+       dir = workspace_bytes ? 'workspace' : '.'
+       File.join(ROOT, "build/#{dir}/#{name}.spv")
+     end
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -13,6 +13,9 @@
+     WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4, 16=>20}.freeze
+     # Smaller prompt-batch tails recorded in the backbone; the head graph has 16 rows.
+     TAIL_MODES = {128=>26, 256=>27, 384=>28}.freeze
++    def self.tail_modes
++      ENV['CITRI_XTX_TAILS'] == '0' ? {} : TAIL_MODES
++    end
+     # Moves the accepted rows of a verification that branched (muse_move_rows).
+     MOVE_MODE = 5
+     attr_reader :tap
+@@ -65,7 +68,9 @@
+       beside = @batch.between?(2, 16) || (@batch >= 64 && ENV['CITRI_GATE_BESIDE'] != '0')
+       return super unless beside
+       ops = super.dup
+-      ops.select { |kernel, _, _| kernel == 1 }.each do |attention|
++      ops.select do |kernel, _, args|
++        kernel == 1 && (VERIFY_OPT || @batch != 16 || args[10].zero?)
++      end.each do |attention|
+         at = ops.index { |op| op.equal?(attention) }
+         gate = ops[at+1][2][2]
+         from = ops[0...at].rindex { |kernel, _, args| kernel.is_a?(Integer) && kernel >= KERNELS.size && args[2] == gate }
+@@ -158,7 +163,7 @@
+       prefill_first = @last_prompt_span.first
+       main = [@prompt_base, @prompt_params, @prompt_dispatches]
+       @tails = {}
+-      TAIL_MODES.each_key do |width|
++      self.class.tail_modes.each_key do |width|
+         next if width >= widest
+         @batch = width
+         super
+@@ -365,7 +370,7 @@
+         n = [rest, batched ? @batch : 8].min
+         slice = ids.slice(offset, n)
+         if batched
+-          width = tails && MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
++          width = tails && MuseVerifierGraph.tail_modes.keys.find { |w| n <= w && w < @batch }
+           forward(slice, width ? MuseVerifierGraph::TAIL_MODES.fetch(width) : 1, false, pad: width || @batch)
+         else
+           forward(slice, n == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(n), false)
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -294,6 +294,13 @@
+     # 1.1% slower (Mesa 26.2.4 and 25.2.8 on an RX 7900 XTX).
+     def self.register_queries? = cu_mode?
+ 
++    # Shader, output rows, token panel, and output rows after fused SwiGLU.
++    def matrix_grid(shader)
++      return [shader, 128, 128, 64] unless shader == 'muse_matrix_int8_64'
++
++      CU_TILE64 ? [shader, 64, 64, 64] : [shader, 64, 128, 32]
++    end
++
+     # Projections of 128-token panels use matrix cores (int8 for Q4_K with
+     # one scale per super-block, else FP16). Gate and up run as two products
+     # whose rows are then combined.
+@@ -316,14 +323,13 @@
+       when :tile then return super
+       end
+       shader = route
+-      matrix = prompt_kernel(shader, [first, 0])
++      name, tile, panel, fused_tile = matrix_grid(shader)
++      matrix = prompt_kernel(name, [first, 0])
+       op_args = args
+       if shader == 'muse_matrix_f16'
+         args = args.dup
+         args[0] = expanded_codes(args[1], args[3])
+       end
+-      tile = shader == 'muse_matrix_int8_64' ? 64 : 128
+-      panel = shader == 'muse_matrix_int8_64' ? 64 : 128
+       if second.zero?
+         @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+@@ -338,7 +344,7 @@
+         stats = @swiglu_stats.fetch(rows)
+         params = args.dup
+         params[10], params[11] = stats, @strides.fetch(stats)
+-        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/64, @batch/panel]
++        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/fused_tile, @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+         @fused_stats[stats_op[2].object_id] = [stats_op[2][6], stats]
+         return
+--- a/lib/citri/engine/museglimmer15/rx7900xtx.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx.rb
+@@ -218,7 +218,8 @@
+     finish = lambda do
+       if call_bytes
+         body = call_bytes.force_encoding('UTF-8').scrub
+-        if (call = conversation.parse_call(body, call_recipient))
++        recipient_hint = call_recipient unless ENV['CITRI_TOOL_NAMESPACE'] == '0'
++        if (call = conversation.parse_call(body, recipient_hint))
+           body = ''
+           found = [call]
+         elsif @tolerant_tool_calls

@@ -10,6 +10,8 @@
 
 ## 上流エンジンとコアの更新
 
+エンジン 0.4.1 には [上流 PR のバックポート](../patches/upstream/README.md) を適用します。更新時は各 PR の適用判定と差分を確認してください。
+
 最初のビルド後、`./check-upstream.sh [engineSHA [coreSHA]]` で候補の組み合わせを検査できます。省略したコミットはロックファイルの固定値を使います。
 
 ```bash
@@ -40,6 +42,24 @@ IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既�
 `CITRI_IQ4_PREFILL=1 ./serve.sh --quant IQ4_XS` でIQ4_XS向けの入力シェーダーを試せます。ツリーのオプションと併用して入力シェーダーを従来の経路に戻すには `CITRI_IQ4_PREFILL=0` を指定します。`CITRI_AGENT_TAIL16=1` は短い入力末尾を最大16行で処理する手動設定です。
 
 短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。テキスト断片のローカルLRUも使う場合は `CITRI_PIECE_CACHE=1` を指定します。
+
+### UD-Q4 のバックポートと生成設定
+
+切り替えを初めて使う前に `./build.sh` で再ビルドします。`./serve.sh` の `CITRI_BACKPORTS` は既定で `1` です。`0` を指定すると、表の5項目の既定値を一括で無効にします。個別に `0` または `1` を指定すると、一括設定より優先されます。この設定で切り替えるのは表の処理です。ビルドにはローカルの互換パッチも適用されます。
+
+| PR | 環境変数 | `1` の動作 |
+|---|---|---|
+| #13 | `CITRI_GATE_BESIDE` | 64行以上の prefill で attention とゲート射影を並列実行 |
+| #17 | `CITRI_TOOL_NAMESPACE` | ツール呼び出しの名前空間のずれを補正 |
+| #20 | `CITRI_CU_TILE64` | CU モードの INT8 prefill で64トークン幅のタイルを使用 |
+| #21 | `CITRI_XTX_TAILS` | 128・256・384トークンの末尾バッチを選択。対応する IQ4 入力処理では192トークンも候補 |
+| #22 | `CITRI_VERIFY_OPT` | 同期を減らした検証シェーダーと、16行のスライディングウィンドウ付き attention のゲート並列化を使用 |
+
+`CITRI_LOCAL_SAMPLING=0` を指定すると、リクエストで省略した推論強度と温度に、上流の既定値（`xhigh` と GGUF の温度）を使います。通常は `CITRI_LOCAL_SAMPLING=1` で `low` と `0` を使います。どちらの場合もリクエストの `reasoning_effort` と `temperature` が優先されます。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
+
+```bash
+CITRI_BACKPORTS=0 CITRI_LOCAL_SAMPLING=0 ./serve.sh --quant Q4_K_XL
+```
 
 ## テキストリクエスト
 

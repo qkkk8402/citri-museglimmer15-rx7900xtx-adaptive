@@ -1,0 +1,180 @@
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+index c773dd1..e2ec6c1 100644
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+@@ -61,12 +61,12 @@ build/muse_matrix_int8.spv: shaders/muse_matrix_int8.comp shaders/private_words.
+ build/muse_matrix_swiglu.spv: shaders/muse_matrix_int8.comp shaders/private_words.glsl | build
+ 	glslc --target-env=vulkan1.3 -DSWIGLU -O $< -o $@
+ 
+-# The 64-row tile for RADV from Mesa 25.3 (MuseGlimmer.matrix_rows).
++# The 64-token, 4-wave tiles for RADV from Mesa 25.3 (MuseGlimmer.matrix_rows).
+ build/muse_matrix_int8_64.spv: shaders/muse_matrix_int8.comp shaders/private_words.glsl | build
+-	glslc --target-env=vulkan1.3 -DROWS=64 -DFETCHOPT -DFETCHFIRST -DBANKSWIZ -O $< -o $@
++	glslc --target-env=vulkan1.3 -DROWS=64 -DTOKENS=64 -DTHREADS=128 -DFETCHOPT -O $< -o $@
+ 
+ build/muse_matrix_swiglu_64.spv: shaders/muse_matrix_int8.comp shaders/private_words.glsl | build
+-	glslc --target-env=vulkan1.3 -DSWIGLU -DROWS=64 -DFETCHOPT -DFETCHFIRST -DBANKSWIZ -O $< -o $@
++	glslc --target-env=vulkan1.3 -DSWIGLU -DROWS=128 -DTOKENS=64 -DTHREADS=128 -DFETCHOPT -O $< -o $@
+ 
+ build/muse_move_rows.spv: shaders/muse_move_rows.comp | build
+ 	glslc --target-env=vulkan1.3 -O $< -o $@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index c6fdfa6..4515e0c 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -282,11 +282,10 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       end
+     end
+ 
+-    # The int8 matrix kernel's rows per workgroup. In CU mode the 64-row tile
+-    # with its staging options is faster, else the 128-row tile (Python
+-    # prefill on an RX 7900 XTX, 64 against 128 rows: 879 against 1,308
+-    # tokens/s on Mesa 25.2.8, 1,181 against 1,167 on 25.3.0, 1,192 against
+-    # 1,171 on 26.2.4).
++    # The int8 matrix kernel's output rows per workgroup (and token panel
++    # width). In CU mode the 64-token, 4-wave tiles (64 rows, and 128 rows for
++    # SwiGLU so both emit 64 output rows) are faster, else the 128-row,
++    # 128-token, 8-wave tiles.
+     def self.matrix_rows = @matrix_rows ||= cu_mode? ? 64 : 128
+ 
+     # Whether prompt batches of more than 16 tokens build their sliding-window
+@@ -324,8 +323,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         args[0] = expanded_codes(args[1], args[3])
+       end
+       tile = shader == 'muse_matrix_int8_64' ? 64 : 128
++      panel = shader == 'muse_matrix_int8_64' ? 64 : 128
+       if second.zero?
+-        @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/128]
++        @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+         return
+       end
+@@ -338,7 +338,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         stats = @swiglu_stats.fetch(rows)
+         params = args.dup
+         params[10], params[11] = stats, @strides.fetch(stats)
+-        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/(tile/2), @batch/128]
++        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/64, @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+         @fused_stats[stats_op[2].object_id] = [stats_op[2][6], stats]
+         return
+@@ -347,7 +347,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       [[gate, args[4]], [up, args[5]]].each do |out, weight|
+         params = args.dup
+         params[2], params[4], params[5] = out, weight, 0
+-        @prompt_dispatches << [matrix, params.pack('L16'), rows/tile, @batch/128]
++        @prompt_dispatches << [matrix, params.pack('L16'), rows/tile, @batch/panel]
+       end
+       @expanded_until = @prompt_dispatches.size
+       prompt_op(0, (rows + 63) / 64, [3, gate, up, args[2], rows] + [0]*11, 0, @batch)
+diff --git a/shaders/muse_matrix_int8.comp b/shaders/muse_matrix_int8.comp
+index afa79db..8d9bdc3 100644
+--- a/shaders/muse_matrix_int8.comp
++++ b/shaders/muse_matrix_int8.comp
+@@ -12,9 +12,9 @@
+ // int8 with one scale per token. Per group g of 256 columns, a row's dot
+ // with a token is xs * (fx_g * sum(q*c) + fy_g * sum(c)): sixteen
+ // 16x16x16 int8 products give sum(q*c) exactly in int32, and the factors
+-// fold it into FP32 once per group. A workgroup of eight waves32 owns ROWS
+-// rows (128, or 64) and 128 tokens, each wave 32 rows by ACC_C*16 tokens
+-// (64, or 32), so that per sixteen columns two weight tiles and ACC_C
++// fold it into FP32 once per group. A workgroup of THREADS/32 waves32 owns
++// ROWS rows (128, or 64) and TOKENS tokens (128, or 64), each wave 32 rows
++// by ACC_C*16 tokens, so that per sixteen columns two weight tiles and ACC_C
+ // activation tile loads feed 2*ACC_C products. The weights are strips of
+ // sixteen rows (citri_row_strips): lane l keeps its own rows' words in
+ // registers and builds the weight tiles from them. The activation codes of
+@@ -24,15 +24,14 @@
+ // writes NaN.
+ //
+ // Which options are fastest depends on the driver (RX 7900 XTX, Python
+-// prefill, unimo-chan's #2): RADV before Mesa 25.3 runs the 128-row tile
++// prefill): RADV before Mesa 25.3 runs the 128-row, 128-token, 8-wave tile
+ // without options fastest. From 25.3, RADV runs shaders that use shared
+-// memory in CU mode, where the 64-row tile with FETCHOPT, FETCHFIRST and
+-// BANKSWIZ is about 15% faster (see shaders.mk and MuseGlimmer.matrix_rows).
++// memory in CU mode, where 64-token, 4-wave tiles with FETCHOPT (64 rows,
++// and 128 rows for SWIGLU so both emit 64 output rows) halve shared memory
++// and fit multiple workgroups per CU (see shaders.mk and
++// MuseGlimmer.matrix_rows).
+ //
+-// FETCHOPT: only the threads that store them load a token's code sums. FETCHFIRST: a stage starts the next stage's loads
+-// before it stores its own. BANKSWIZ: shared memory rows of 8-byte units,
+-// rows 8-15 of each 16 shifted by one unit, against bank conflicts in the
+-// tile loads.
++// FETCHOPT: only the threads that store them load a token's code sums.
+ //
+ // SWIGLU builds the FFN's gate and up products in one: a workgroup's rows
+ // alternate sixteen gate rows (weights a) and the same sixteen up rows
+@@ -49,8 +48,12 @@ layout(binding=0,std430) restrict readonly buffer Quads { uvec4 weight_quads[];
+ #ifndef ROWS
+ #define ROWS 128
+ #endif
++#ifndef TOKENS
+ #define TOKENS 128
++#endif
++#ifndef THREADS
+ #define THREADS 256
++#endif
+ // Row groups of 32 (a wave's rows), waves per row group, and each wave's
+ // tiles of 16 tokens.
+ #define RG (ROWS/32)
+@@ -64,14 +67,7 @@ layout(local_size_x=THREADS) in;
+ // Rows of 128 int8 codes (eight 16-byte units), padded by one unit against
+ // bank conflicts in tile loads.
+ #define STRIDE (STAGE/16+1)
+-#ifdef BANKSWIZ
+-// The same rows in 8-byte units (18 a row with the padding), rows 8-15 of
+-// each 16 one unit later.
+-#define SWIZ_STRIDE (2*STRIDE)
+-shared uvec2 activations[TOKENS*SWIZ_STRIDE+2];
+-#else
+ shared uvec4 activations[TOKENS*STRIDE];
+-#endif
+ // Sum of each token's codes over the group.
+ shared int totals[TOKENS];
+ shared int32_t layout_probe[256];
+@@ -135,27 +131,15 @@ void store(uint s,Staged d) {
+     if(first && tid<TOKENS) totals[tid]=d.total;
+     [[unroll]] for(uint r=0;r<AB;r++) {
+         uint token=(tid>>2)+(THREADS/4)*r;
+-#ifdef BANKSWIZ
+-        uint at=token*SWIZ_STRIDE+4*part+((token>>3)&1u);
+-        activations[at]=d.x[r][0].xy;
+-        activations[at+1]=d.x[r][0].zw;
+-        activations[at+2]=d.x[r][1].xy;
+-        activations[at+3]=d.x[r][1].zw;
+-#else
+         uint at=token*STRIDE+2*part;
+         activations[at]=d.x[r][0];
+         activations[at+1]=d.x[r][1];
+-#endif
+     }
+ }
+ 
+ // A wave's tile loads: tokens at a staged row, column unit ks.
+ void load_tokens(out MAT(int8_t,gl_MatrixUseB) m,uint token,uint ks) {
+-#ifdef BANKSWIZ
+-    coopMatLoad(m,activations,token*SWIZ_STRIDE+2*ks+((gl_SubgroupInvocationID>>3)&1u),SWIZ_STRIDE,gl_CooperativeMatrixLayoutColumnMajor);
+-#else
+     coopMatLoad(m,activations,token*STRIDE+ks,STRIDE,gl_CooperativeMatrixLayoutColumnMajor);
+-#endif
+ }
+ 
+ void main() {
+@@ -206,15 +190,9 @@ void main() {
+             barrier();
+             // Unconditional (the last stage fetches itself again): around a
+             // branch the compiler waits for the loads at the join.
+-#ifdef FETCHFIRST
+-            if(h==0) fetch(min(s+1,stages-1),odd); else fetch(min(s+1,stages-1),even);
+-            if(h==0) store(s,even); else store(s,odd);
+-            barrier();
+-#else
+             if(h==0) store(s,even); else store(s,odd);
+             barrier();
+             if(h==0) fetch(min(s+1,stages-1),odd); else fetch(min(s+1,stages-1),even);
+-#endif
+             [[unroll]] for(uint ks=0;ks<STAGE/16;ks++) {
+                 MAT(int8_t,gl_MatrixUseB) xb[ACC_C];
+                 [[unroll]] for(uint c=0;c<ACC_C;c++) load_tokens(xb[c],wave_token+16*c,ks);

@@ -28,3 +28,4 @@ for tokens in 128 192; do
         spirv-val --target-env vulkan1.3 "$file"
     done
 done
+bash build-upstream-shaders.sh

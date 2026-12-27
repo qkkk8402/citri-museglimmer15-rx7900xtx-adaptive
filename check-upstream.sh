@@ -39,6 +39,18 @@ check_core "$tmp/engine" "$tmp/core/lib"
 [[ -f build/llama.tar.gz ]] || { echo 'Run ./build.sh first to cache llama.cpp.' >&2; exit 1; }
 mkdir -p "$tmp/engine/deps/llama.cpp"
 tar -xzf build/llama.tar.gz --strip-components=1 -C "$tmp/engine/deps/llama.cpp"
+# Inspect each independent PR against the unmodified candidate before applying any.
+for pr in "${upstream_prs[@]}"; do
+    file="$root/patches/upstream/$pr.patch"
+    probe=(patch --dry-run --force --fuzz=0 -p1 -d "$tmp/engine")
+    if "${probe[@]}" < "$file" >/dev/null; then
+        echo "PR #$pr: applicable"
+    elif "${probe[@]}" --reverse < "$file" >/dev/null; then
+        echo "PR #$pr: reverse applies, check for inclusion before retiring"
+    else
+        echo "PR #$pr: review upstream changes and rebase if needed"
+    fi
+done
 patch_engine "$tmp/engine"
 apply_patch_file "$tmp/engine" iq4-engine
 prepare_cvec_shaders "$tmp/engine/shaders" "$tmp"
