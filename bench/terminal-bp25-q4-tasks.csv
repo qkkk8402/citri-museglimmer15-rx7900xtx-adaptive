@@ -1,0 +1,13 @@
+run,task,success,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
+bp25tb-q4-tree0-cvec0,fix-git,True,9.017,7,1026,121.205,242.559,1291.001
+bp25tb-q4-tree0-cvec0,log-summary-date-ranges,True,8.963,5,1201,141.912,335.106,1431.736
+bp25tb-q4-tree0-cvec0,regex-log,True,15.554,5,2801,184.167,213.414,1180.663
+bp25tb-q4-tree0-cvec0,cancel-async-tasks,True,14.591,4,2225,161.571,182.217,1212.817
+bp25tb-q4-tree0-cvec0,polyglot-c-py,True,27.861,6,4183,154.178,169.906,1170.665
+bp25tb-q4-tree0-cvec0,merge-diff-arc-agi-task,True,13.043,6,2184,173.333,230.713,1242.853
+bp25tb-q4-tree0-cvec1,fix-git,True,10.891,7,993,98.2,239.013,1303.365
+bp25tb-q4-tree0-cvec1,log-summary-date-ranges,True,7.186,4,921,134.61,309.636,1399.216
+bp25tb-q4-tree0-cvec1,regex-log,False,11.174,6,1914,177.584,219.622,1001.623
+bp25tb-q4-tree0-cvec1,cancel-async-tasks,True,65.19,6,3800,165.657,186.847,1175.173
+bp25tb-q4-tree0-cvec1,polyglot-c-py,True,68.127,6,9488,140.834,156.89,1333.299
+bp25tb-q4-tree0-cvec1,merge-diff-arc-agi-task,True,19.239,5,2760,146.295,251.821,1363.173
