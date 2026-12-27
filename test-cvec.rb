@@ -40,8 +40,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       unless ENV['CITRI_CVEC'] == invalid_path && ENV['CITRI_CVEC_SCALE'] == '0.5'
         raise 'CLI changed environment projection settings'
       end
-      (0...52).step(4) do |start|
-        layers = start...start+4
+      (0...52).step(MuseGlimmer::LAYERS_PER_GROUP) do |start|
+        layers = start...[start + MuseGlimmer::LAYERS_PER_GROUP, 52].min
         verify_group(layers, layers.to_a - [0], 1.0)
       end
 
@@ -56,6 +56,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       ENV['CITRI_NORM_ADD'] = '0'
       verify_group(0...4, [2, 3], 0.5, fallback: 3)
       verify_group(4...8, [4, 5], 0.5)
+      verify_group(0...3, [2], 0.5, fallback: 2)
       puts 'Control vector layer mapping, GGUF payload, range and fallback verified'
     ensure
       ENV['CITRI_CVEC'] = saved_path
@@ -83,13 +84,15 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
         raise "group #{layers}: expected fused layers #{expected_fused}, got #{projections.map(&:first)}"
       end
 
-      [8, 16].each do |width|
-        _, _, schedule = graph.instance_variable_get(:@verify).fetch(width)
+      schedules = graph.instance_variable_get(:@verify).merge(graph.instance_variable_get(:@tails))
+      schedules[512] = [nil, nil, graph.instance_variable_get(:@prompt_dispatches)]
+      schedules.each do |width, (_, _, schedule)|
+        packed_width = [2, 4, 8, 16].find { |size| size >= width }
         prompt_projections = schedule.filter_map do |kernel, packed, _, rows|
           next unless kernel == norm
           params = packed.unpack('L16')
           next unless params[14].positive?
-          raise "width #{width}: invalid norm dispatch" unless rows == width && [0, width].include?(params[13])
+          raise "width #{width}: invalid norm dispatch" unless rows == width && [0, packed_width].include?(params[13])
           [branch_weights.fetch(params[1]), params[14]]
         end
         raise "width #{width}: control-vector mapping differs from decode" unless prompt_projections == projections
@@ -119,9 +122,14 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
           raise "layer #{layer}: vector data mismatch" unless directions.fetch(offset) == expected
         end
       end
-      raise 'wrong decode shader' unless graph.send(:shader_path, 'decode_muse').end_with?('/project.spv')
-      unless graph.send(:shader_path, 'muse_norm_scalar').end_with?('/muse_norm_scalar_project.spv')
-        raise 'wrong fused norm shader'
+      expected = {
+        'decode_muse' => fallback ? 'project' : 'decode_muse',
+        'decode_muse_prompt' => fallback ? 'project_prompt' : 'decode_muse_prompt',
+        'muse_norm_scalar' => expected_fused.empty? ? 'muse_norm_scalar' : 'muse_norm_scalar_project'
+      }
+      expected.each do |name, shader|
+        path = graph.send(:shader_path, name)
+        raise "wrong #{name} shader: #{path}" unless File.basename(path) == "#{shader}.spv"
       end
     end
   end

@@ -52,16 +52,17 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
           vectors[layer] = data + [scale].pack('e')
         end
       end
-      %w[project project_prompt].each do |name|
-        raise 'Run bash build-cvec.sh first' unless File.size?(shader(name))
-      end
-      raise 'Run bash build-cvec.sh first' unless File.size?(shader('muse_norm_scalar_project'))
       @vectors = vectors
       MuseGlimmer.prepend(self)
       warn "Control vector project #{path} scale=#{scale} layers=#{layers.first}..#{layers.last} (#{vectors.size} directions)"
     end
 
-    def self.shader(name) = File.join(__dir__, 'build/optimized', "#{name}.spv")
+    def self.shader(name)
+      path = File.join(__dir__, 'build/optimized', "#{name}.spv")
+      raise "Missing #{path}. Run bash build-cvec.sh first" unless File.size?(path)
+      path
+    end
+
     def self.vector(layer) = @vectors[layer]
 
     private
@@ -69,10 +70,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     def target_graph? = !(defined?(MuseDrafter) && is_a?(MuseDrafter))
 
     def shader_path(name)
-      return super unless target_graph?
-      return ControlVector.shader('muse_norm_scalar_project') if name == 'muse_norm_scalar'
-      return ControlVector.shader('project') if name == 'decode_muse'
-      return ControlVector.shader('project_prompt') if name == 'decode_muse_prompt'
+      # Only substitute shaders whose dispatches actually project a vector.
+      return ControlVector.shader('muse_norm_scalar_project') if @control_units && name == 'muse_norm_scalar'
+      if @standalone_control
+        return ControlVector.shader('project') if name == 'decode_muse'
+        return ControlVector.shader('project_prompt') if name == 'decode_muse_prompt'
+      end
       super
     end
 
@@ -109,14 +112,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       before = @norm_units.size
       y = super
       if target_graph? && (offset = control_offset(@layer))
-        if @norm_units.size > before
-          if ENV['CITRI_NORM_ADD'] == '0'
-            @norm_units.pop
-            record(0, 1, 43, y, offset, @emb)
-          else
-            record_control_unit(offset)
-          end
+        fused = @norm_units.size > before
+        if fused && ENV['CITRI_NORM_ADD'] != '0'
+          record_control_unit(offset)
         else
+          @norm_units.pop if fused
+          @standalone_control = true
           record(0, 1, 43, y, offset, @emb)
         end
       end
