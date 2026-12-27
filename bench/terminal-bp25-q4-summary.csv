@@ -1,3 +1,7 @@
 run,passed,count,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
 bp25tb-q4-tree0-cvec0,6,6,89.029,33,13620,159.04,202.536,1286.151
 bp25tb-q4-tree0-cvec1,5,6,181.807,34,19876,145.179,184.65,1307.781
+bp25tb-q4-r2-tree0-cvec0,6,6,103.805,32,15544,155.451,190.932,1255.888
+bp25tb-q4-r2-tree0-cvec1,6,6,156.697,37,21322,147.247,185.746,1307.739
+bp25tb-q4-r3-tree0-cvec0,6,6,110.307,38,16484,157.479,195.793,1243.274
+bp25tb-q4-r3-tree0-cvec1,4,6,149.727,38,20649,149.684,194.744,1293.14
