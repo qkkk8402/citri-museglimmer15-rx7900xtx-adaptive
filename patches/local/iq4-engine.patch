@@ -17,15 +17,6 @@
      MOVE_MODE = 5
 --- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 +++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
-@@ -26,7 +26,7 @@
-     # workspace. A group is one storage buffer, of at most 4 GiB: eight layers
-     # take 2.8 GiB with a 1M context (3.0 when Q4_K is not recoded). The
-     # drafter reads at most one layer's input per group; Meta's, every twelfth.
--    LAYERS_PER_GROUP = 8
-+    LAYERS_PER_GROUP = {'4' => 4, '8' => 8}.fetch(ENV.fetch('CITRI_XTX_GROUP_LAYERS', '8'))
-     # Sliding-window caches hold this many positions beyond the window, so
-     # that rows written ahead (verification, prompt batches) overwrite none of
-     # the positions an earlier row still sees.
 @@ -95,7 +95,7 @@
      # Prompt projections of one input (Q/K/V/gate, FFN gate and up) run
      # without barriers between them, so that the small K and V products

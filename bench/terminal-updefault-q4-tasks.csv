@@ -1,0 +1,13 @@
+run,task,success,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
+updefault-q4-tree0-cvec0,fix-git,True,29.956,10,3857,134.597,187.633,1294.566
+updefault-q4-tree0-cvec0,log-summary-date-ranges,True,37.079,11,6252,176.63,273.394,1344.451
+updefault-q4-tree0-cvec0,regex-log,False,26.155,2,4399,168.673,172.243,847.223
+updefault-q4-tree0-cvec0,cancel-async-tasks,False,177.253,16,16786,139.559,151.099,1190.914
+updefault-q4-tree0-cvec0,polyglot-c-py,False,32.857,2,4343,132.497,134.677,759.379
+updefault-q4-tree0-cvec0,merge-diff-arc-agi-task,False,33.888,6,5311,159.021,182.875,1303.65
+updefault-q4-tree0-cvec1,fix-git,True,29.039,11,3591,129.606,188.52,1267.523
+updefault-q4-tree0-cvec1,log-summary-date-ranges,True,49.688,11,7791,163.824,229.155,1332.09
+updefault-q4-tree0-cvec1,regex-log,False,29.288,2,4418,151.208,154.165,848.467
+updefault-q4-tree0-cvec1,cancel-async-tasks,False,180.007,14,11445,139.13,157.729,1241.029
+updefault-q4-tree0-cvec1,polyglot-c-py,False,113.782,6,12125,107.073,144.112,1119.812
+updefault-q4-tree0-cvec1,merge-diff-arc-agi-task,True,53.377,10,7476,142.289,182.828,1321.135

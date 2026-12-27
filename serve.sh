@@ -32,10 +32,8 @@ Generation settings (0 or 1, default 1):
   CITRI_AGENT_TAIL16    Use 16-row verification for supported short prefill tails
   CITRI_REUSE_ZEROES    Reuse zero strings when clearing checkpoint state
   CITRI_RETUNE_VERIFY   Use fixed 19.77/19.97 ms verification estimates
-  CITRI_LOCAL_SAMPLING  Default to low reasoning and temperature 0
 
 Experimental adaptive modes:
-  CITRI_TREE=1          Experimental best-first policy on both quantizations
   CITRI_IQ4_TREE=1      Upstream tree with IQ4_XS kernels and an eight-row default
 
 Command-line settings override their environment variables.
@@ -106,8 +104,8 @@ case "${VISION-auto}" in
     *) argument_error 'VISION must be auto, gpu, cpu or off' ;;
 esac
 # Individual switches take precedence over the common backport default.
-export CITRI_BACKPORTS=${CITRI_BACKPORTS:-1} CITRI_LOCAL_SAMPLING=${CITRI_LOCAL_SAMPLING:-1}
-for setting in CITRI_BACKPORTS CITRI_LOCAL_SAMPLING CITRI_GATE_BESIDE CITRI_TOOL_NAMESPACE \
+export CITRI_BACKPORTS=${CITRI_BACKPORTS:-1}
+for setting in CITRI_BACKPORTS CITRI_GATE_BESIDE CITRI_TOOL_NAMESPACE \
                CITRI_CU_TILE64 CITRI_XTX_TAILS CITRI_VERIFY_OPT CITRI_AGENT_TAIL16 \
                CITRI_REUSE_ZEROES CITRI_RETUNE_VERIFY; do
     value=${!setting:-$CITRI_BACKPORTS}
@@ -136,16 +134,10 @@ source portable-env.sh
 export PORT=${PORT:-18653}
 export CITRI_XTX_SPV="$PWD/build/optimized"
 export CITRI_MUSE_VERIFY_ROWS=${CITRI_MUSE_VERIFY_ROWS:-1} OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
-if [[ ${CITRI_TREE:-0} == 1 && ${MODE:-adaptive} != adaptive ]]; then
-    argument_error 'CITRI_TREE=1 requires adaptive mode'
-fi
-if [[ ${CITRI_TREE:-0} == 1 && $TARGET_QUANT == IQ4_XS ]]; then
-    export CITRI_IQ4_TREE=1
-fi
 if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_TREE:-0} == 1 ]]; then
     export CITRI_IQ4_ROWS16=${CITRI_IQ4_ROWS16:-1}
     export CITRI_XTX_POLL=${CITRI_XTX_POLL:-1}
-    if [[ ${CITRI_TREE:-0} != 1 ]]; then export CITRI_TREE_LIMIT8=${CITRI_TREE_LIMIT8:-1}; fi
+    export CITRI_TREE_LIMIT8=${CITRI_TREE_LIMIT8:-1}
     export CITRI_IQ4_PREFILL=${CITRI_IQ4_PREFILL:-1}
 fi
 if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_PREFILL:-0} == 1 ]]; then

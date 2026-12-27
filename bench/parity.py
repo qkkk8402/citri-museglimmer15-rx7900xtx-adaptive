@@ -5,15 +5,14 @@ import os
 from ablate import OUT, measure
 
 parser = argparse.ArgumentParser()
-parser.add_argument('route', choices=['q4', 'iq4', 'rows16', 'tree', 'q4-bfs', 'iq4-bfs'])
+parser.add_argument('route', choices=['q4', 'iq4', 'rows16', 'tree'])
 parser.add_argument('--cvec', action='store_true')
 parser.add_argument('--check', action='store_true')
 parser.add_argument('--tag', default='')
 args = parser.parse_args()
-iq = args.route not in ('q4', 'q4-bfs')
+iq = args.route != 'q4'
 q = 'IQ4_XS' if iq else 'Q4_K_XL'
 route = 'normal'
-os.environ['CITRI_TREE'] = '1' if args.route.endswith('-bfs') else '0'
 os.environ['CITRI_IQ4_TREE'] = '1' if args.route == 'tree' else '0'
 OUT.mkdir(parents=True, exist_ok=True)
 name = 'parity-' + args.route + ('-cvec' if args.cvec else '') + args.tag

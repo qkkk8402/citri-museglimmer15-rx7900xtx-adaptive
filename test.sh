@@ -11,7 +11,7 @@ Usage: ./test.sh [--router-only | --cvec]
 Validate the router launcher, shaders and built engine.
 
   --router-only  Run launcher tests without a build, models or GPU
-  --cvec         Include control-vector and token-cache tests (TEST_CVEC=1)
+  --cvec         Include control-vector tests (TEST_CVEC=1)
   -h, --help     Show this help
 EOF
             exit 0
@@ -44,11 +44,8 @@ for mode in engine adaptive; do
     CITRI_RETUNE_VERIFY=0 CITRI_REUSE_ZEROES=0 "${args[@]}" test-backports.rb
     if [[ $mode == adaptive ]]; then
         "${args[@]}" test-adaptive.rb
-        CITRI_XTX_GROUP_LAYERS=4 "${args[@]}" test-adaptive.rb
         "${args[@]}" test-tails.rb
         TARGET_QUANT=IQ4_XS CITRI_IQ4_PREFILL=1 "${args[@]}" test-tails.rb
-        "${args[@]}" -I"${minitest[0]}" test-tree.rb
-        "${args[@]}" test-greedy.rb
         if [[ ${TEST_CVEC:-0} == 1 ]]; then
             CITRI_IQ4_ROWS16=1 "${args[@]}" test-rows16.rb
             CITRI_GATE_BESIDE=1 CITRI_IQ4_PREFILL=1 "${args[@]}" test-prefill.rb
@@ -56,7 +53,6 @@ for mode in engine adaptive; do
             CITRI_VERIFY_OPT=0 CITRI_CU_TILE64=0 CITRI_XTX_TAILS=0 "${args[@]}" test-prefill.rb
             CITRI_IQ4_ROWS16=1 "${args[@]}" test-quant.rb
             "${args[@]}" test-cvec.rb
-            "${args[@]}" test-token-cache.rb 2> "$TMPDIR/token-cache.log" || { tail -20 "$TMPDIR/token-cache.log" >&2; exit 1; }
         fi
     fi
 done

@@ -25,23 +25,22 @@ core=$(git ls-remote https://github.com/kazuho/citri HEAD | cut -f1)
 
 ## ツリー検証
 
-adaptive の既定はエンジン 0.4.1 の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。サンプリングのペナルティがある場合は直列候補を使います。`--mode fixed` は上流の候補選択で検証幅を8行に制限します。検証幅には先頭の起点を含みます。
+adaptive の既定はエンジン 0.4.1 の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。サンプリングのペナルティがある場合は直列候補を使います。検証幅には先頭の起点を含みます。
 
 ```bash
-CITRI_TREE=1 ./serve.sh --quant Q4_K_XL
-CITRI_TREE=1 ./serve.sh --quant IQ4_XS
+CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 CITRI_IQ4_TREE=1 ./serve.sh --quant IQ4_XS
 ```
 
-`CITRI_TREE=1` は、以前の計測で BFS と呼んだ実験版の best-first です。temperature 0 かつペナルティなしで、候補スコアを温度1.5で正規化し、最有力経路を行の先頭に並べます。コンテキストの空きに応じて最大16行を使います。`CITRI_TREE_LIMIT8=1` で8行に制限できます。
+`CITRI_TREE_LIMIT8=1` は adaptive の検証幅を最大8行に制限します。`--mode fixed`（`MODE=fixed`）も最大8行に制限し、`build/engine` を使います。
 
-IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既定上限を8行に設定します。両方を指定すると実験版の候補選択が優先されます。IQ4_XS では、どちらの指定でもローカルの16行シェーダーと入力処理を有効にします。cvec も併用できます。演算順や候補選択の違いで、同じ入力でも生成文が変わることがあります。
+IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既定上限を8行に設定します。ローカルの16行シェーダーと入力処理を有効にし、CVEC も併用できます。演算順や候補選択の違いで、同じ入力でも生成文が変わることがあります。
 
 ## 入力処理とGPU待機
 
 `CITRI_IQ4_PREFILL=1 ./serve.sh --quant IQ4_XS` でIQ4_XS向けの入力シェーダーを試せます。ツリーのオプションと併用して入力シェーダーを従来の経路に戻すには `CITRI_IQ4_PREFILL=0` を指定します。
 
-短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。テキスト断片のローカルLRUも使う場合は `CITRI_PIECE_CACHE=1` を指定します。
+短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。
 
 ### UD-Q4 のバックポートと生成設定
 
@@ -58,10 +57,10 @@ IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既�
 | #24 | `CITRI_REUSE_ZEROES` | 新しい会話で状態を初期化するとき、同じ長さのゼロ文字列を再利用 |
 | #25 | `CITRI_RETUNE_VERIFY` | DFlash2 の8行・16行検証の基準時間を19.77・19.97 msに設定。`0` では19.23・20.77 ms |
 
-`CITRI_LOCAL_SAMPLING=0` を指定すると、リクエストで省略した推論強度と温度に、上流の既定値（`xhigh` と GGUF の温度）を使います。通常は `CITRI_LOCAL_SAMPLING=1` で `low` と `0` を使います。どちらの場合もリクエストの `reasoning_effort` と `temperature` が優先されます。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
+リクエストで `reasoning_effort` と `temperature` を省略すると、上流の既定値（`xhigh` と GGUF の温度）を使います。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
 
 ```bash
-CITRI_BACKPORTS=0 CITRI_LOCAL_SAMPLING=0 ./serve.sh --quant Q4_K_XL
+CITRI_BACKPORTS=0 ./serve.sh --quant Q4_K_XL
 ```
 
 ## テキストリクエスト
@@ -119,18 +118,6 @@ OpenAI 互換の `/v1/chat/completions` で、ユーザーメッセージの `co
 `./serve.sh --vision cpu --mmproj /path/to/mmproj.gguf` のように CLI からも指定できます。サーバーのポートを変更した場合は `image_request.py` の `--port` にも指定します。
 
 GPU メモリが不足する場合は `./serve.sh --vision cpu` または `VISION=cpu ./serve.sh` を使用してください。[画像処理の実装と検証](implementation.md#画像処理と-vram)
-
-## 実験用の最適化
-
-以下の設定は制御ベクトルの有無にかかわらず指定できます。
-
-| 環境変数 | 動作 |
-|---|---|
-| `CITRI_PIECE_CACHE=1` | 通常テキスト断片のトークン化結果を再利用 |
-| `CITRI_FAST_GREEDY=1` | 貪欲サンプリング時の直列候補選択を簡略化 |
-| `CITRI_XTX_GROUP_LAYERS=4` | adaptive のグループあたりの層数を既定の 8 から 4 へ変更 |
-
-各オプトイン設定の実測評価と今後の整理方針は [オプトイン独自機能の評価と整理方針](opt-in-evaluation.md) を参照してください。
 
 ## Muse Glimmer 1.5 の制御ベクトル
 

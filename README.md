@@ -18,7 +18,7 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 
 ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト) ・ [上流の更新手順](docs/usage.md#上流エンジンとコアの更新)
 
-エンジン 0.4.1 に [上流 PR #17、#20〜#25 と #13 のゲート並列化](patches/upstream/README.md) を適用し、Citri コア 0.2.1 を使用します。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
+エンジン 0.4.1 に [上流 PR #17、#20〜#25 と #13 のゲート並列化](patches/upstream/README.md) を適用し、Citri コア 0.2.1 を使用します。[独自パッチ一覧](patches/local/README.md) に各変更の目的をまとめています。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
 
 ## 起動
 
@@ -38,7 +38,7 @@ IQ4_XS 版を使う場合は次のように指定します。2行目は同じデ
 ./serve.sh --quant IQ4_XS --cvec-mode project
 ```
 
-既定の adaptive は上流の best-first ツリー検証を使います。`CITRI_TREE=1` で、候補の温度を1.5に固定し最有力経路を先頭に並べる実験版を両量子化で使えます。IQ4_XS で `CITRI_IQ4_TREE=1` を指定すると、上流の8行ツリーとローカルの入力処理シェーダーを組み合わせます。[検証方式と起動例](docs/usage.md#ツリー検証)
+既定の adaptive は上流の best-first ツリー検証を使います。IQ4_XS で `CITRI_IQ4_TREE=1` を指定すると、既定で最大8行の上流ツリーとローカルのシェーダーを組み合わせます。[検証方式と起動例](docs/usage.md#ツリー検証)
 
 ディレクトリを省略すると、リポジトリ直下の `models/` を使います。`models/` がなければ `/usr/local/share/llm-model/muse-glimmer-1.5/` を探します。起動前に、ほかのプロセスが使っている VRAM を確認してください。
 
@@ -67,5 +67,5 @@ CLI オプションは対応する環境変数より優先されます。モデ�
 - [画像入力の設定とリクエスト](docs/usage.md#画像入力mmproj)
 - [制御ベクトルの設定](docs/usage.md#muse-glimmer-15-の制御ベクトル)
 - [実装、制約、ライセンス表示](docs/implementation.md)
-- [オプトイン独自機能の評価と整理方針](docs/opt-in-evaluation.md)
+- [オプトイン設定と廃止した実験機能の評価](docs/opt-in-evaluation.md)
 - [ベンチマーク結果と測定条件](RESULTS.md)

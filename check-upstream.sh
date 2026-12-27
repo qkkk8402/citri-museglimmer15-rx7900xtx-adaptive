@@ -52,7 +52,7 @@ for pr in "${upstream_prs[@]}"; do
     fi
 done
 patch_engine "$tmp/engine"
-apply_patch_file "$tmp/engine" iq4-engine
+apply_patch_file "$tmp/engine" local/iq4-engine
 prepare_cvec_shaders "$tmp/engine/shaders" "$tmp"
 prepare_iq4_prefill "$tmp/engine/shaders" "$tmp"
 echo 'Patch and version checks passed. Candidate locks'

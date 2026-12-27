@@ -21,7 +21,6 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   module LocalWidth
     def widest
       return 8 if ENV['MODE'] == 'fixed' || ENV['CITRI_TREE_LIMIT8'] == '1'
-      return 16 if ENV['CITRI_TREE'] == '1'
       super
     end
   end
@@ -33,15 +32,4 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     end
   end
   Compute.singleton_class.prepend(BlockingWait) if ENV['CITRI_XTX_POLL'] == '0'
-
-  if ENV["CITRI_FAST_GREEDY"] == "1"
-    require_relative "greedy"
-    DFlash2.singleton_class.prepend(GreedyProposals)
-  end
-
-  if ENV['CITRI_PIECE_CACHE'] == '1'
-    require_relative 'token-cache'
-    Vocab.singleton_class.prepend(CachedTokens)
-  end
 end
-require_relative 'iq4-tree' if ENV['CITRI_TREE'] == '1'

@@ -98,7 +98,7 @@ cat > "$fixture/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\0' "$PWD" "$MMPROJ" "$PORT" "$VISION" "$CONTEXT_SIZE" "$@" > "$ROUTER_TEST_OUTPUT"
-printf '%s' "$CITRI_GATE_BESIDE$CITRI_TOOL_NAMESPACE$CITRI_CU_TILE64$CITRI_XTX_TAILS$CITRI_VERIFY_OPT$CITRI_LOCAL_SAMPLING$CITRI_MUSE_VERIFY_ROWS" > "$ROUTER_TEST_OUTPUT.switches"
+printf '%s' "$CITRI_GATE_BESIDE$CITRI_TOOL_NAMESPACE$CITRI_CU_TILE64$CITRI_XTX_TAILS$CITRI_VERIFY_OPT$CITRI_MUSE_VERIFY_ROWS" > "$ROUTER_TEST_OUTPUT.switches"
 printf '%s' "$CITRI_AGENT_TAIL16$CITRI_REUSE_ZEROES$CITRI_RETUNE_VERIFY" >> "$ROUTER_TEST_OUTPUT.switches"
 STUB
 chmod +x "$fixture/bin/taskset"
@@ -110,21 +110,21 @@ printf '%s\0' "$launcher_dir" "$caller_dir/other projectors/vision.gguf" 19877 c
 cmp "$fixture/expected" "$ROUTER_TEST_OUTPUT"
 
 (
-    unset CITRI_BACKPORTS CITRI_GATE_BESIDE CITRI_TOOL_NAMESPACE CITRI_CU_TILE64 CITRI_XTX_TAILS CITRI_VERIFY_OPT CITRI_LOCAL_SAMPLING CITRI_MUSE_VERIFY_ROWS
+    unset CITRI_BACKPORTS CITRI_GATE_BESIDE CITRI_TOOL_NAMESPACE CITRI_CU_TILE64 CITRI_XTX_TAILS CITRI_VERIFY_OPT CITRI_MUSE_VERIFY_ROWS
     unset CITRI_AGENT_TAIL16 CITRI_REUSE_ZEROES CITRI_RETUNE_VERIFY
     launch=("$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models')
     "${launch[@]}"
-    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 1111111111 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 111111111 ]]
     CITRI_BACKPORTS=0 "${launch[@]}"
-    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 0000011000 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 000001000 ]]
     CITRI_BACKPORTS=0 CITRI_CU_TILE64=1 "${launch[@]}"
-    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 0010011000 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 001001000 ]]
     CITRI_BACKPORTS=0 CITRI_AGENT_TAIL16=1 CITRI_REUSE_ZEROES=1 CITRI_RETUNE_VERIFY=1 "${launch[@]}"
-    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 0000011111 ]]
-    CITRI_XTX_TAILS=0 CITRI_MUSE_VERIFY_ROWS=0 CITRI_LOCAL_SAMPLING=0 "${launch[@]}"
-    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 1110100111 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 000001111 ]]
+    CITRI_XTX_TAILS=0 CITRI_MUSE_VERIFY_ROWS=0 "${launch[@]}"
+    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 111010111 ]]
     CITRI_AGENT_TAIL16=0 CITRI_REUSE_ZEROES=0 CITRI_RETUNE_VERIFY=0 "${launch[@]}"
-    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 1111111000 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 111111000 ]]
 )
 
 iq="${target/Q4_K_XL/IQ4_XS}"

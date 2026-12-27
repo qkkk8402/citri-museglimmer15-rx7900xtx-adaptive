@@ -1,5 +1,5 @@
 class Citri::Engine::MuseGlimmer15::RX7900XTX
-  raise "layer group" unless MuseGlimmer::LAYERS_PER_GROUP == ENV.fetch("CITRI_XTX_GROUP_LAYERS", "8").to_i
+  raise "layer group" unless MuseGlimmer::LAYERS_PER_GROUP == 8
   modes = MuseVerifierGraph::WIDTH_MODES.values + MuseVerifierGraph::TAIL_MODES.values +
           [MuseVerifierGraph::MOVE_MODE, Compute::SAVE_STATE, Compute::LOAD_STATE]
   raise 'duplicate Vulkan mode' unless modes.uniq == modes && modes.all? { |x| (2..30).cover?(x) }

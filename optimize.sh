@@ -8,7 +8,7 @@ mkdir -p build/adaptive build/optimized
 cp -a build/engine/lib build/adaptive/
 ln -sfn ../engine/build build/adaptive/build
 ln -sfn ../engine/deps build/adaptive/deps
-apply_patch_file build/adaptive iq4-engine
+apply_patch_file build/adaptive local/iq4-engine
 src="$PWD/build/engine/shaders"
 # Mixed Q4_K scales need the upstream decoder, including all four metadata words.
 for suffix in '' _swiglu; do

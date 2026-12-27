@@ -13,11 +13,11 @@
 | [#24](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/24) | `8813141d3743f38d8971e374a460a37140e904b7` | 状態のゼロ初期化用文字列を長さ別に再利用 |
 | [#25](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/25) | `d9610275dae79962158c65994437a19f44d2c801` | DFlash2 の8行・16行検証の基準時間を19.77・19.97 msに変更 |
 
-[engine-patches.sh](../../engine-patches.sh) の `upstream_prs` 順に fixed と adaptive の共通ソースへ適用します。ファイル名は PR 番号に `.patch` を付けます。IQ4 の192トークン幅などは [iq4-engine.patch](../../iq4-engine.patch) に分離しています。
+[engine-patches.sh](../../engine-patches.sh) の `upstream_prs` 順に fixed と adaptive の共通ソースへ適用します。ファイル名は PR 番号に `.patch` を付けます。IQ4 の192トークン幅などは [iq4-engine.patch](../local/iq4-engine.patch) に分離しています。
 
 #13 は #22 の後に適用します。#22 で全 attention を対象にしているため、#13 からは幅条件だけを取り込みます。64行以上のゲート並列化は既定で有効で、`CITRI_GATE_BESIDE=0` でこの幅の並列化だけを無効にできます。
 
-[generation-options.patch](../../generation-options.patch) は各 PR 適用後に起動時の切り替えを追加します。[build-upstream-shaders.sh](../../build-upstream-shaders.sh) は固定版のアーカイブから #20・#22 を無効にした場合のシェーダーを生成します。PR を撤去する際はこの2ファイルと [起動設定](../../docs/usage.md#ud-q4-のバックポートと生成設定) も確認してください。特に #20 のタイル形状とディスパッチ数は一致させる必要があります。
+[generation-options.patch](../local/generation-options.patch) は各 PR 適用後に起動時の切り替えを追加します。[build-upstream-shaders.sh](../../build-upstream-shaders.sh) は固定版のアーカイブから #20・#22 を無効にした場合のシェーダーを生成します。PR を撤去する際はこの2ファイルと [起動設定](../../docs/usage.md#ud-q4-のバックポートと生成設定) も確認してください。特に #20 のタイル形状とディスパッチ数は一致させる必要があります。
 
 ## エンジン更新時
 
