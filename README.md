@@ -67,4 +67,5 @@ CLI オプションは対応する環境変数より優先されます。モデ�
 - [画像入力の設定とリクエスト](docs/usage.md#画像入力mmproj)
 - [制御ベクトルの設定](docs/usage.md#muse-glimmer-15-の制御ベクトル)
 - [実装、制約、ライセンス表示](docs/implementation.md)
+- [オプトイン独自機能の評価と整理方針](docs/opt-in-evaluation.md)
 - [ベンチマーク結果と測定条件](RESULTS.md)

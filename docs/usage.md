@@ -130,6 +130,8 @@ GPU メモリが不足する場合は `./serve.sh --vision cpu` または `VISIO
 | `CITRI_FAST_GREEDY=1` | 貪欲サンプリング時の直列候補選択を簡略化 |
 | `CITRI_XTX_GROUP_LAYERS=4` | adaptive のグループあたりの層数を既定の 8 から 4 へ変更 |
 
+各オプトイン設定の実測評価と今後の整理方針は [オプトイン独自機能の評価と整理方針](opt-in-evaluation.md) を参照してください。
+
 ## Muse Glimmer 1.5 の制御ベクトル
 
 `Muse-Glimmer-1.5-30B-refusal-direction.gguf` をモデルと同じディレクトリに置きます。
