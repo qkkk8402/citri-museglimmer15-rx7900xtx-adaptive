@@ -4,7 +4,7 @@ apply_patch_file() {
     patch -d "$1" --forward --batch --fuzz=0 -p1 < "$root/$2.patch"
 }
 
-upstream_prs=(17 20 21 22 13)
+upstream_prs=(17 20 21 22 13 23 24 25)
 
 patch_engine() {
     local pr

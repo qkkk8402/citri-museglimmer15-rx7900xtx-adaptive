@@ -40,6 +40,8 @@ for mode in engine adaptive; do
     args=(ruby3.3 --disable-gems -Ibuild/"$mode"/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./xtx)
     if [[ ${TEST_CVEC:-0} == 1 ]]; then "${args[@]}" test-quant.rb; fi
     "${args[@]}" -I"${minitest[0]}" test-vision.rb
+    "${args[@]}" test-backports.rb
+    CITRI_RETUNE_VERIFY=0 CITRI_REUSE_ZEROES=0 "${args[@]}" test-backports.rb
     if [[ $mode == adaptive ]]; then
         "${args[@]}" test-adaptive.rb
         CITRI_XTX_GROUP_LAYERS=4 "${args[@]}" test-adaptive.rb

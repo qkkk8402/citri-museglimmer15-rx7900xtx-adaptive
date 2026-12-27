@@ -2,9 +2,10 @@
 ENV['CITRI_XTX_TAILS'] = '1'
 require 'citri/engine/museglimmer15/rx7900xtx/muse_verifier'
 class TailProbe < Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifier
-  attr_reader :calls
-  def initialize(batch)
+  attr_reader :calls, :widest
+  def initialize(batch, widest: 16)
     @batch, @capacity, @position, @calls = batch, 131072, 0, []
+    @widest = widest
   end
   def set_tail_resident(*) = nil
   def forward(ids, mode, head, pad: ids.size)
@@ -29,16 +30,26 @@ raise unless probe.calls == [[1,256],[0,1]]
 puts '11 prefill boundary checks passed'
 
 modes = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifierGraph::WIDTH_MODES
-[8, 16].each do |width|
-  ENV['CITRI_AGENT_TAIL16'] = width == 16 ? '1' : '0'
+short_cases = [
+  [nil, 8, 8], [nil, 16, 16],
+  ['0', 8, 8], ['0', 16, 8],
+  ['1', 8, 8], ['1', 16, 16],
+]
+short_cases.each do |setting, widest, width|
+  ENV['CITRI_AGENT_TAIL16'] = setting
   (1...TailProbe::TAIL_BATCH).each do |n|
-    probe = TailProbe.new(512)
-    probe.prefill(Array.new(n, 1), tails: true)
+    probe = TailProbe.new(512, widest: widest)
+    ranges = []
+    probe.prefill(Array.new(512 + n, 1), tails: true) { |pos, count| ranges << [pos, count] }
     expected = Array.new(n).each_slice(width).map do |chunk|
       padded = chunk.size > 8 ? 16 : chunk.size
       [modes.fetch(padded, 0), padded]
     end
-    raise "tail #{n}, width #{width}" unless probe.calls == expected
+    expected_ranges = [[0, 512]]
+    (0...n).step(width) { |offset| expected_ranges << [512 + offset, [width, n - offset].min] }
+    unless probe.calls == [[1, 512], *expected] && ranges == expected_ranges
+      raise "tail #{n}, CITRI_AGENT_TAIL16=#{setting.inspect}, widest #{widest}"
+    end
   end
 end
-puts '126 short prefill checks passed'
+puts "#{short_cases.size * (TailProbe::TAIL_BATCH - 1)} short prefill checks passed"

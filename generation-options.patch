@@ -48,15 +48,6 @@
          next if width >= widest
          @batch = width
          super
-@@ -365,7 +370,7 @@
-         n = [rest, batched ? @batch : 8].min
-         slice = ids.slice(offset, n)
-         if batched
--          width = tails && MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
-+          width = tails && MuseVerifierGraph.tail_modes.keys.find { |w| n <= w && w < @batch }
-           forward(slice, width ? MuseVerifierGraph::TAIL_MODES.fetch(width) : 1, false, pad: width || @batch)
-         else
-           forward(slice, n == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(n), false)
 --- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 +++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 @@ -294,6 +294,13 @@
@@ -111,3 +102,58 @@
            body = ''
            found = [call]
          elsif @tolerant_tool_calls
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -358,12 +358,12 @@
+     # its last position, which writes no K/V. With tails: true, a batched
+     # remainder takes the narrowest tail batch (TAIL_MODES) that covers it,
+     # and a remainder shorter than TAIL_BATCH runs as verification-width
+-    # rows (8 at a time, then the rest). Yields each run's position and
++    # rows (up to 16 at a time). Yields each run's position and
+     # token count before the next run replaces its features.
+     TAIL_BATCH = 64
+     def prefill(ids, tails: false)
+       raise RangeError, 'prompt exceeds context' if @position+ids.size > @capacity
+-      short = widest
++      short = tails && ENV['CITRI_AGENT_TAIL16'] != '0' ? widest : 8
+       offset = 0
+       while offset < ids.size
+         rest = ids.size-offset
+@@ -371,7 +371,7 @@
+         n = [rest, batched ? @batch : short].min
+         slice = ids.slice(offset, n)
+         if batched
+-          width = tails && MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
++          width = tails && MuseVerifierGraph.tail_modes.keys.find { |w| n <= w && w < @batch }
+           forward(slice, width ? MuseVerifierGraph::TAIL_MODES.fetch(width) : 1, false, pad: width || @batch)
+         else
+           width = n > 8 ? 16 : n
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/compute.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/compute.rb
+@@ -28,12 +28,13 @@
+       ranges.map { |offset,words| arena[offset*4,words*4] }
+     end
+ 
+-    ZEROES = {}
++    ZEROES = ENV['CITRI_REUSE_ZEROES'] == '0' ? nil : {}
+     def self.write_state(arena, ranges, data)
+       ranges.each_with_index do |(offset,words),i|
+         # Reuse zero strings: restore(0) otherwise allocates the whole
+         # ~140 MiB state size on every fresh conversation.
+-        arena[offset*4,words*4] = data ? data.fetch(i) : (ZEROES[words] ||= ("\0" * (words*4)).freeze)
++        zero = ZEROES[words] ||= ("\0" * (words*4)).freeze if !data && ZEROES
++        arena[offset*4,words*4] = data ? data.fetch(i) : zero || "\0" * (words*4)
+       end
+     end
+ 
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
+@@ -117,6 +117,7 @@
+     REST_MS = 1.0
+     WINDOW = 2048
++    NARROW_MS, WIDE_MS = ENV['CITRI_RETUNE_VERIFY'] == '0' ? [19.23,20.77] : [19.77,19.97]
+     def self.verify_ms(position,wide)
+-      base,full,sliding = wide ? [19.97,53.8e-6,295e-6] : [19.77,25.4e-6,160e-6]
++      base,full,sliding = wide ? [WIDE_MS,53.8e-6,295e-6] : [NARROW_MS,25.4e-6,160e-6]
+       base+full*position+sliding*[position,WINDOW].min
+     end

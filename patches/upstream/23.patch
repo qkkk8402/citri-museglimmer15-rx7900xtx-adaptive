@@ -1,0 +1,19 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+index a6fd1a6..6bd4edd 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -336,2 +337,3 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       raise RangeError, 'prompt exceeds context' if @position+ids.size > @capacity
++      short = widest
+       offset = 0
+@@ -340,3 +342,3 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         batched = !tails || rest >= TAIL_BATCH
+-        n = [rest, batched ? @batch : 8].min
++        n = [rest, batched ? @batch : short].min
+         slice = ids.slice(offset, n)
+@@ -345,3 +347,4 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         else
+-          forward(slice, n == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(n), false)
++          width = n > 8 ? 16 : n
++          forward(slice, width == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(width), false, pad: width)
+         end

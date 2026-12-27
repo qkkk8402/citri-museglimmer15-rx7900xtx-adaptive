@@ -15,31 +15,6 @@
      end
      # Moves the accepted rows of a verification that branched (muse_move_rows).
      MOVE_MODE = 5
-@@ -364,16 +367,20 @@
-     def prefill(ids, tails: false)
-       raise RangeError, 'prompt exceeds context' if @position+ids.size > @capacity
-       offset = 0
-+      tail_modes = tails ? MuseVerifierGraph.tail_modes : {}
-+      short_width = ENV['CITRI_AGENT_TAIL16'] == '1' ? 16 : 8
-       while offset < ids.size
-         rest = ids.size-offset
-         batched = !tails || rest >= TAIL_BATCH
--        n = [rest, batched ? @batch : 8].min
-+        n = [rest, batched ? @batch : short_width].min
-         slice = ids.slice(offset, n)
-         if batched
--          width = tails && MuseVerifierGraph.tail_modes.keys.find { |w| n <= w && w < @batch }
--          forward(slice, width ? MuseVerifierGraph::TAIL_MODES.fetch(width) : 1, false, pad: width || @batch)
-+          width = tail_modes.keys.find { |w| n <= w && w < @batch }
-+          forward(slice, width ? tail_modes.fetch(width) : 1, false, pad: width || @batch)
-         else
--          forward(slice, n == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(n), false)
-+          width = n > 8 ? 16 : n
-+          mode = width == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(width)
-+          forward(slice, mode, false, pad: width)
-         end
-         @tokens&.concat(slice)
-         @history = (@history + plain(slice)).last(Sampling::HISTORY) if @history
 --- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 +++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 @@ -26,7 +26,7 @@
