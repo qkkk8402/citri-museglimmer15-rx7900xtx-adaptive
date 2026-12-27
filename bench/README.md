@@ -14,6 +14,8 @@ Terminal-Bench 側の測定に含まれます。
 
 ## Terminal-Bench 2.1
 
+[バックポート後の UD-Q4 集計](terminal-postpr-q4-summary.csv) と [課題別計測値](terminal-postpr-q4-tasks.csv) は、標準と実験版 BFS（`tree0` / `tree1`）に CVEC 無・有（`cvec0` / `cvec1`）を組み合わせた各1周の記録です。
+
 [0.4.1 の集計](terminal-041-summary.csv) と [課題別計測値](terminal-041-tasks.csv)（各構成 3 周・計 24 ラン）を収録しています。計測は `fix-git`、`log-summary-date-ranges`、`regex-log`、`cancel-async-tasks`、`polyglot-c-py`、`merge-diff-arc-agi-task` の順に行いました。スコアと計測条件は [RESULTS.md](../RESULTS.md) に記載しています。
 
 集計にはローカルの評価ハーネスが出力した `results.json` を渡します。ハーネスの実行には別途、課題データと採点用のコンテナイメージが必要です。

@@ -1,0 +1,5 @@
+run,passed,count,agent_seconds,turns,completion_tokens,api_tok_s,decode_tok_s,prefill_tok_s
+postpr-q4-tree0-cvec0,6,6,192.933,48,26277,149.51,191.25,1304.529
+postpr-q4-tree0-cvec1,4,6,169.22,36,17290,157.93,194.331,1238.99
+postpr-q4-tree1-cvec0,5,6,144.508,31,19860,170.037,206.387,1289.714
+postpr-q4-tree1-cvec1,5,6,144.979,42,20658,165.452,211.822,1246.719
