@@ -45,4 +45,4 @@ fi
 for pkg in "${packages[@]}"; do dpkg-deb -x "$pkg" sysroot; done
 bash scripts/fetch.sh
 bash scripts/compile.sh
-bash scripts/optimize.sh
+bash scripts/build-cvec.sh

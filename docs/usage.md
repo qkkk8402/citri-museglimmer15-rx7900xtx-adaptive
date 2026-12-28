@@ -4,7 +4,7 @@
 
 ## ビルドとテスト
 
-`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン（0.4.2 以降の `main`、`314a07e`）は [engine.lock](../engine.lock)、コア 0.2.2（`6e5afc5`）は [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `scripts/fetch.sh` が行い、`scripts/compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
+`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。上流エンジンは [engine.lock](../engine.lock)、Citri コアは [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `scripts/fetch.sh` が行い、`scripts/compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
 
 ビルド前でも `./test.sh --router-only` でランチャーの引数処理をテストできます。`./build.sh --help` と `./test.sh --help` で利用可能なオプションを確認できます。
 
@@ -12,16 +12,15 @@
 
 エンジン（`engine.lock`）には未収録の [上流 PR のバックポート](../patches/upstream/README.md) のみを適用します。更新時は各 PR の適用判定と差分を確認してください。
 
-最初のビルド後、`./check-upstream.sh [engineSHA [coreSHA]]` で候補の組み合わせを検査できます。省略したコミットはロックファイルの固定値を使います。
+最初のビルド後、`./check-upstream.sh` で候補の組み合わせを検査できます。`--latest` で上流の最新 `HEAD` を自動取得し、現行ピンとの差分コミット一覧とパッチ適用結果を表示します。`--update-lock` を付けると、すべての検査を通過した場合のみ `engine.lock` と `core.lock` を更新します。
 
 ```bash
 ./check-upstream.sh
-engine=$(git ls-remote https://github.com/kazuho/citri-museglimmer15-rx7900xtx HEAD | cut -f1)
-core=$(git ls-remote https://github.com/kazuho/citri HEAD | cut -f1)
-./check-upstream.sh "${engine:?上流エンジンの取得に失敗しました}" "${core:?上流コアの取得に失敗しました}"
+./check-upstream.sh --latest
+./check-upstream.sh --latest --update-lock
 ```
 
-検査は通常ビルドと同じパッチ処理を使い、ロックファイルや稼働中のビルドの変更なしに実行できます。成功したら上流の差分と取得元を確認し、出力されたコミットと SHA-256 を対応するロックファイルに反映します。サーバーを停止し、`./build.sh` と `./test.sh` を実行します。再起動後に `python3 tools/smoke.py` で確認します。
+検査は通常ビルドと同じパッチ処理を使い、`--update-lock` なしならロックファイルや稼働中のビルドを変更せずに実行できます。ロック更新後はサーバーを停止し、`./build.sh --skip-package-download` と `./test.sh --cvec` を実行します。再起動後に `python3 tools/smoke.py` で確認します。
 
 ## ツリー検証
 
@@ -29,16 +28,11 @@ adaptive の既定は上流の best-first です。候補の確率と深さ、�
 
 ```bash
 CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
-CITRI_IQ4_TREE=1 ./serve.sh --quant IQ4_XS
 ```
 
-`CITRI_TREE_LIMIT8=1` は adaptive の検証幅を最大8行に制限します。`--mode fixed`（`MODE=fixed`）も最大8行に制限し、`build/engine` を使います。
-
-IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既定上限を8行に設定します。ローカルの16行シェーダーと入力処理を有効にし、CVEC も併用できます。演算順や候補選択の違いで、同じ入力でも生成文が変わることがあります。
+`CITRI_TREE_LIMIT8=1` および `--mode fixed`（`MODE=fixed`）は検証幅を最大8行に制限します。
 
 ## 入力処理とGPU待機
-
-`CITRI_IQ4_PREFILL=1 ./serve.sh --quant IQ4_XS` でIQ4_XS向けの入力シェーダーを試せます。ツリーのオプションと併用して入力シェーダーを従来の経路に戻すには `CITRI_IQ4_PREFILL=0` を指定します。
 
 短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。
 

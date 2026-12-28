@@ -1,4 +1,4 @@
-# Check the actual matrix grids, including the fused gate/up pair.
+# Check the actual matrix grids, including the fused gate/up pair and #13 gate overlap.
 require 'citri/engine/museglimmer15/rx7900xtx/muse_verifier'
 
 class Citri::Engine::MuseGlimmer15::RX7900XTX
@@ -10,9 +10,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   kernels = graph.instance_variable_get(:@prompt_kernels).invert
   schedules = graph.instance_variable_get(:@tails).transform_values(&:last)
   schedules[512] = graph.instance_variable_get(:@prompt_dispatches)
-  enabled = MuseGlimmer::IQ4_PREFILL
-  expected = enabled ? [128, 192, 256, 384, 512] : [128, 256, 384, 512]
-  raise 'wrong prefill schedules' unless schedules.keys == expected
+  raise 'wrong prefill schedules' unless schedules.keys == [128, 256, 384, 512]
   # #13 controls wide prefill only; 16-row verification overlap is upstream.
   verify = graph.instance_variable_get(:@verify).fetch(16).last
   schedules.merge(16 => verify).each do |width, ops|
@@ -23,20 +21,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   schedules.each do |width, ops|
     shaders = ops.filter_map do |id, data, groups, batches|
       name = kernels[id]&.first
-      if %w[muse_matrix_int8 muse_matrix_swiglu].include?(name)
-        raise 'wrong INT8 grid' unless groups * 64 == data.unpack('L16')[9] && batches * 64 == width
-        next name
-      end
-      next unless name&.start_with?('iq4_prefill_')
-      raise 'unexpected tuned projection' unless enabled && width >= 128
-      panel = width == 192 ? 192 : 128
-      raise 'wrong panel size' unless name.start_with?("iq4_prefill_#{panel}")
-      rows = data.unpack('L16')[9]
-      tile = name.end_with?('_swiglu') ? 32 : 64
-      raise 'wrong matrix grid' unless groups * tile == rows && batches * panel == width
+      next unless %w[muse_matrix_int8 muse_matrix_swiglu].include?(name)
+      raise 'wrong INT8 grid' unless groups * 64 == data.unpack('L16')[9] && batches * 64 == width
       name
     end
-    raise 'missing projection' if (enabled || quant == 'Q4_K_XL') && shaders.uniq.size != 2
+    raise 'missing projection' if quant == 'Q4_K_XL' && shaders.uniq.size != 2
   end
   puts "#{quant} prefill grids passed"
 end

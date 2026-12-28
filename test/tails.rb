@@ -13,10 +13,7 @@ class TailProbe < Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifier
     @position += ids.size
   end
 end
-short_panel = ENV['CITRI_IQ4_PREFILL'] == '1' && ENV['TARGET_QUANT'] == 'IQ4_XS' &&
-              !ENV['CITRI_MUSE_BACKBONE'] && Citri::Engine::MuseGlimmer15::RX7900XTX::MuseGlimmer.const_defined?(:IQ4_PREFILL)
-middle = short_panel ? [8,192] : [27,256]
-{64=>[26,128],128=>[26,128],129=>middle,192=>middle,193=>[27,256],256=>[27,256],257=>[28,384],
+{64=>[26,128],128=>[26,128],129=>[27,256],192=>[27,256],193=>[27,256],256=>[27,256],257=>[28,384],
  384=>[28,384],385=>[1,512],512=>[1,512]}.each do |n,expected|
   probe=TailProbe.new(512)
   ranges=[]

@@ -9,6 +9,6 @@ for quant in IQ4_XS Q4_K_XL; do
     if [[ $quant == Q4_K_XL ]]; then routes=(normal); fi
     for route in "${routes[@]}"; do
         TARGET_QUANT=$quant BENCH_ROUTE=$route ruby3.3 --disable-gems \
-          -Ibuild/adaptive/lib -Ibuild/core -Ibuild/deps/lib bench/check.rb
+          -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib bench/check.rb
     done
 done

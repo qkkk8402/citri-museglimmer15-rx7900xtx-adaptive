@@ -36,7 +36,7 @@ API 連携（`server/router.mjs`・`/tokenize` 等）、制御ベクトル（CVE
 
 ### `MODE=fixed` / `CITRI_TREE_LIMIT8=1`（検証・互換用）
 
-- `CITRI_TREE_LIMIT8=1` は adaptive の検証幅を最大 8 行に制限します。`MODE=fixed` は最大 8 行に制限し、読み込むエンジンも `build/engine` に切り替えます。
+- `CITRI_TREE_LIMIT8=1` および `MODE=fixed` は検証幅を最大 8 行に制限します。
 
 ## 廃止した実験機能
 
@@ -77,4 +77,4 @@ API 連携（`server/router.mjs`・`/tokenize` 等）、制御ベクトル（CVE
 ## 関連するその他の独自要素の整理メモ
 
 - **旧 `sparse-page.patch`**（64 KiB スパースページ境界）: 上流 `841a1d5` でセッション領域・共有領域とも 64 KiB 境界へ対応されたため撤去済みです。
-- **IQ4_XS 向け経路**（`CITRI_IQ4_TREE=1`、`CITRI_IQ4_PREFILL=1`、`CITRI_IQ4_ROWS16=1`）: 手元の `UD-IQ4_XS`（14.60 GiB）は `UD-Q4_K_XL`（14.61 GiB）とサイズ差が 7 MB しかない一方、`Q4_K` / `Q5_K` / `IQ3_S` / `Q6_K` / `IQ4_XS`  の 5 型が混在しています。実験用として通常の UD-Q4 比較から除外しています。
+- **旧 IQ4_XS 向け独自経路**（`CITRI_IQ4_TREE=1`、`CITRI_IQ4_PREFILL=1`、`CITRI_IQ4_ROWS16=1`）: 手元の `UD-IQ4_XS`（14.60 GiB）は `UD-Q4_K_XL`（14.61 GiB）とサイズ差が 7 MB しかない一方、`Q4_K` / `Q5_K` / `IQ3_S` / `Q6_K` / `IQ4_XS` の 5 型が混在しています。上流追従の保守コストを下げるため通常ビルドから切り離し、[patches/archive/iq4/](../patches/archive/iq4/README.md) に退避しました。

@@ -18,7 +18,7 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 
 ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト) ・ [上流の更新手順](docs/usage.md#上流エンジンとコアの更新)
 
-エンジン `314a07e`（0.4.2 以降の `main`）に [上流 PR #13 のゲート並列化](patches/upstream/README.md) を適用し、Citri コア 0.2.2（`6e5afc5`）を使用します。[独自パッチ一覧](patches/local/README.md) に各変更の目的をまとめています。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
+使用する上流エンジンと Citri コアのコミットは [engine.lock](engine.lock)・[core.lock](core.lock) で固定し、[未収録の上流 PR](patches/upstream/README.md) と [独自パッチ](patches/local/README.md) のみを適用します。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
 
 ## 起動
 
@@ -38,7 +38,7 @@ IQ4_XS 版を使う場合は次のように指定します。2行目は同じデ
 ./serve.sh --quant IQ4_XS --cvec-mode project
 ```
 
-既定の adaptive は上流の best-first ツリー検証を使います。IQ4_XS で `CITRI_IQ4_TREE=1` を指定すると、既定で最大8行の上流ツリーとローカルのシェーダーを組み合わせます。[検証方式と起動例](docs/usage.md#ツリー検証)
+既定の adaptive は上流の best-first ツリー検証を使います（`--quant IQ4_XS` も上流の標準経路で動作します）。[検証方式と起動例](docs/usage.md#ツリー検証)
 
 ディレクトリを省略すると、リポジトリ直下の `models/` を使います。`models/` がなければ `/usr/local/share/llm-model/muse-glimmer-1.5/` を探します。起動前に、ほかのプロセスが使っている VRAM を確認してください。
 

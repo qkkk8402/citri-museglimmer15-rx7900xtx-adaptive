@@ -25,7 +25,7 @@ read -r core_revision core_checksum < "$root/core.lock"
 fetch "https://codeload.github.com/kazuho/citri/tar.gz/$core_revision" "core-$core_revision.tar.gz" "$core_checksum"
 # Avoid carrying removed files or old compiled objects across revisions.
 if [[ ! -f engine.revision || $(<engine.revision) != "$revision" ]]; then
-    rm -rf engine adaptive optimized
+    rm -rf engine optimized
 fi
 if [[ ! -f core.revision || $(<core.revision) != "$core_revision" ]]; then
     rm -rf core

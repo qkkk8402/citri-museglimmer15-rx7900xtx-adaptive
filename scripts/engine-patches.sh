@@ -24,11 +24,6 @@ prepare_cvec_shaders() {
     apply_patch_file "$2" local/cvec-norm
 }
 
-prepare_iq4_prefill() {
-    cp "$1/muse_matrix_f16.comp" "$2/muse_matrix_f16.comp"
-    apply_patch_file "$2" local/prefill-tile
-}
-
 # Read the gemspec as text. Never execute a candidate's Ruby during inspection.
 check_core() {
     ruby3.3 --disable-gems -rrubygems/requirement -e '

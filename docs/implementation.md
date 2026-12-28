@@ -8,11 +8,10 @@
 
 ## DFlash2 と入力処理
 
-エンジン `314a07e`（0.4.2 以降の `main`）と Citri コア 0.2.2（`6e5afc5`）を使用します。層を最大8層ずつまとめる処理、ドラフトのKV書き込みとRoPEの並行処理、短いGPU処理のポーリング、GPU上での状態初期化、スナップショットのバックグラウンドコピー、64トークンINT8 prefill、128/256/384末尾バッチ、16行検証最適化、短い末尾の16行化、DFlash2検証コスト再調整はすべて上流に含まれています。`CITRI_XTX_POLL=0` は短い処理もブロッキング待機に切り替えます。
+上流エンジン（[engine.lock](../engine.lock)）と Citri コア（[core.lock](../core.lock)）を使用します。層を最大8層ずつまとめる処理、ドラフトのKV書き込みとRoPEの並行処理、短いGPU処理のポーリング、GPU上での状態初期化、スナップショットのバックグラウンドコピー、64トークンINT8 prefill、128/256/384末尾バッチ、16行検証最適化、短い末尾の16行化、DFlash2検証コスト再調整はすべて上流に含まれています。`CITRI_XTX_POLL=0` は短い処理もブロッキング待機に切り替えます。
 
-- 上流の best-first は深さに応じて候補確率を補正し、推定検証コストから幅を選びます。枝ごとのRoPE位置と祖先マスクを設定し、採択経路のKVと特徴量を詰めます。`MODE=fixed` はこの検証の幅を8行に制限します。[上流の候補選択](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/blob/314a07ebea9fa66d2c4372803d4183c6b6919f95/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb)
-- IQ4_XSにはブロックごとに係数が異なるQ4_Kも含まれます。ローカルの16行シェーダーは全係数を読み、SwiGLUと量子化用最大値計算にも対応します。`CITRI_IQ4_TREE=1` 単独では上流の候補探索を既定で8行幅に制限します。
-- IQ4_XSの入力処理オプションでは、FP16行列積のタイルを64行×128トークンにし、共有メモリの行間隔を136バイトにします。入力末尾の129〜192トークンには192トークン用スケジュールを使います。[prefill-tile.patch](../patches/local/prefill-tile.patch)
+- 上流の best-first は深さに応じて候補確率を補正し、推定検証コストから幅を選びます。枝ごとのRoPE位置と祖先マスクを設定し、採択経路のKVと特徴量を詰めます。`MODE=fixed` はこの検証の幅を8行に制限します。[上流の候補選択](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/blob/main/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb)
+- 実験的な IQ4_XS 向け独自シェーダー経路は通常ビルドから切り離し、[patches/archive/iq4/](../patches/archive/iq4/README.md) に退避しています。`--quant IQ4_XS` は上流の非 recode 経路で動作します。
 
 Terminal-Bench の合計時間にはモデルが選んだ解法の生成時間とツールの実行時間が含まれます。0.4.1（各構成 3 周）と旧版の測定値を掲載しています。[測定結果](../RESULTS.md)
 
@@ -31,7 +30,7 @@ Citri は有効化の際に指定した層に次の投影を適用します。[�
 - [cvec-norm.patch](../patches/local/cvec-norm.patch) は `muse_norm_scalar` に control vector 用パラメータと
   workgroup 内の dot product・残差更新を追加します。[scripts/build-cvec.sh](../scripts/build-cvec.sh) が
   `build/optimized/muse_norm_scalar_project.spv` と、融合が無効な場合のフォールバック用
-  `project.spv` / `project_prompt.spv` を生成します。`scripts/optimize.sh` からも実行されます。
+  `project.spv` / `project_prompt.spv` を生成します。`build.sh` から自動的に実行されます。
 - [server/cvec.rb](../server/cvec.rb) は stock の FFN branch 繰り越しと 4 演算融合を維持したまま、層 `L` の
   ベクトルを次の層 `L+1` の attn norm 融合 unit に渡します。group 末尾の層
   （通常の8層構成では 7, 15, …, 47, 51）は `add_normalized` の融合 unit 内で投影します。
@@ -50,6 +49,6 @@ Citri は有効化の際に指定した層に次の投影を適用します。[�
 
 ## 参照元とライセンス表示
 
-- Kazuho Oku 氏の [Citri エンジン (`314a07e`)](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/tree/314a07ebea9fa66d2c4372803d4183c6b6919f95) と [Citri コア 0.2.2 (`6e5afc5`)](https://github.com/kazuho/citri/tree/6e5afc54845951091411486ba79324d03f19ed85) — [MIT](../licenses/citri.txt)
+- Kazuho Oku 氏の [Citri エンジン](https://github.com/kazuho/citri-museglimmer15-rx7900xtx)（固定 SHA は [engine.lock](../engine.lock)）と [Citri コア](https://github.com/kazuho/citri)（固定 SHA は [core.lock](../core.lock)） — [MIT](../licenses/citri.txt)
 - [7900-xtx の Muse Glimmer 実装](https://github.com/jarojarojaro-jaro/7900-xtx/tree/a6cbbd9ce230d0bc8e4181f90096a4bde78be1c6/muse-glimmer-1.5-30b/citri) の Unsloth 互換パッチと API アダプタを利用・改変 — [MIT](../licenses/7900-xtx.txt)
 - [llama.cpp](https://github.com/kazuho/llama.cpp/tree/385e30ae52aa22bfaa56e6f10773e60801e3027b) — [MIT](../licenses/llama.cpp.txt)

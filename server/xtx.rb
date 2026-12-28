@@ -1,14 +1,5 @@
 # The upstream verifier owns tree attention, KV moves and feature injection.
 class Citri::Engine::MuseGlimmer15::RX7900XTX
-  module LocalShaders
-    def shader_path(name)
-      return super unless name.start_with?('iq4_prefill_') ||
-                          %w[muse_verify_rows16 muse_verify_rows_swiglu16].include?(name)
-      File.join(ENV.fetch('CITRI_XTX_SPV'), "#{name}.spv")
-    end
-  end
-  Graph.prepend(LocalShaders) if ENV['CITRI_XTX_SPV']
-
   # CPU image encoding uses the handle already opened for tokenization.
   # GPU mode uses upstream's gate, which manages the prefill workspace.
   module CpuImages

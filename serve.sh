@@ -26,9 +26,6 @@ Generation settings (0 or 1, default 1):
   CITRI_BACKPORTS       Default for backported PR #13
   CITRI_GATE_BESIDE     Overlap prefill attention and gate (64+ rows)
 
-Experimental adaptive modes:
-  CITRI_IQ4_TREE=1      Upstream tree with IQ4_XS kernels and an eight-row default
-
 Command-line settings override their environment variables.
 Relative weights and projector paths are resolved from the caller's directory.
 Relative control-vector paths are resolved from the directory containing serve.sh.
@@ -88,8 +85,7 @@ case "$TARGET_QUANT" in
     *) argument_error '--quant must be Q4_K_XL or IQ4_XS' ;;
 esac
 case "${MODE:-adaptive}" in
-    adaptive) engine=build/adaptive/lib ;;
-    fixed) engine=build/engine/lib ;;
+    adaptive|fixed) engine=build/engine/lib ;;
     *) argument_error 'MODE must be adaptive or fixed' ;;
 esac
 case "${VISION-auto}" in
@@ -123,24 +119,7 @@ done
 [[ -x sysroot/usr/bin/ruby3.3 && -d "$engine" ]] || { echo 'Run ./build.sh first.' >&2; exit 1; }
 source scripts/portable-env.sh
 export PORT=${PORT:-18653}
-export CITRI_XTX_SPV="$PWD/build/optimized"
 export CITRI_MUSE_VERIFY_ROWS=${CITRI_MUSE_VERIFY_ROWS:-1} OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
-if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_TREE:-0} == 1 ]]; then
-    export CITRI_IQ4_ROWS16=${CITRI_IQ4_ROWS16:-1}
-    export CITRI_XTX_POLL=${CITRI_XTX_POLL:-1}
-    export CITRI_TREE_LIMIT8=${CITRI_TREE_LIMIT8:-1}
-    export CITRI_IQ4_PREFILL=${CITRI_IQ4_PREFILL:-1}
-fi
-if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_PREFILL:-0} == 1 ]]; then
-    for shader in iq4_prefill_{128,192}{,_swiglu}; do
-        [[ -s "$CITRI_XTX_SPV/$shader.spv" ]] || { echo "Missing $shader. Run ./build.sh first." >&2; exit 1; }
-    done
-fi
-if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_ROWS16:-0} == 1 ]]; then
-    for shader in muse_verify_rows16 muse_verify_rows_swiglu16; do
-        [[ -s "$CITRI_XTX_SPV/$shader.spv" ]] || { echo "Missing $shader. Run ./build.sh first." >&2; exit 1; }
-    done
-fi
 mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp"
 exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server/server.rb "$target" "$draft" "${backend_args[@]}"
