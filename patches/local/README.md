@@ -2,33 +2,37 @@
 
 [上流 PR](../upstream/README.md) の適用後に、[scripts/engine-patches.sh](../../scripts/engine-patches.sh) で共通の変更を加えます。適用順はスクリプトで管理します。
 
-| 対象 | ファイル | 既定状態 | 有効化方法 / 備考 |
+| 対象 | ファイル | 既定状態 | 備考 |
 |---|---|---|---|
 | 共通 | [profile-extras.patch](profile-extras.patch) | 常時適用 | GPU 計測用の追加コマンド（`CITRI_PROFILE_EXTRAS=1` で記録） |
 | 共通 | [portable-shaderc.patch](portable-shaderc.patch) | 常時適用 | ローカルの shaderc を使ったビルド |
-| 共通（オプトイン） | [penalty-tree.patch](penalty-tree.patch) | **既定オフ** | `CITRI_PENALTY_TREE=1` で有効化。ペナルティ有効時も DFlash2 ツリー検証を使用 |
-| 共通（オプトイン） | [full-attention-k64.patch](full-attention-k64.patch) | **既定オフ** | `CITRI_FULL64=1` で有効化（`capacity >= 32,768` のみ自動適用）。`KEYS=64` 動的 3 分割 Full-Attention |
+| 共通（オプトイン） | [penalty-tree.patch](penalty-tree.patch) | **既定オフ** | ペナルティ有効時も DFlash2 ツリー検証を使用（`./serve.sh --help` 参照） |
+| 共通（オプトイン） | [full-attention-k64.patch](full-attention-k64.patch) | **既定オフ** | `KEYS=64` 動的 3 分割 Full-Attention（`capacity >= 32,768` のみ自動適用、`./serve.sh --help` 参照） |
 | CVEC シェーダー | [cvec-norm.patch](cvec-norm.patch), [project.glsl](project.glsl) | 常時ビルド | 制御ベクトルの適用（`CITRI_CVEC` 指定時に使用） |
 
-## オプトイン高速化パッチの使い方
+## オプトイン高速化パッチの使い方と管理
 
-`penalty-tree.patch` と `full-attention-k64.patch` は、出力再現性を維持するため**いずれも既定ではオフ**です。環境変数を指定せずに起動した場合は、従来どおりの上流経路で動作します。
+オプトインの独自パッチは、出力再現性を維持するため**いずれも既定ではオフ**です。`scripts/engine-patches.sh` の `local_opt_patches` を唯一の定義元としており、指定できる名前と対応する環境変数の一覧は `./serve.sh --help` から動的に表示されます。
 
-- **Penalty-tree を有効にする場合**（`presence_penalty` / `repetition_penalty` 利用時の Decode 高速化）:
+- **利用可能な名前を確認する**:
   ```sh
-  CITRI_PENALTY_TREE=1 ./serve.sh --quant Q4_K_XL
+  ./serve.sh --help
   ```
-- **Full-attention K64 を有効にする場合**（長文 Prefill 高速化および大容量時の VRAM 削減）:
+- **個別に有効にする（カンマ区切り・複数指定可）**:
   ```sh
-  CITRI_FULL64=1 ./serve.sh --quant Q4_K_XL
+  ./serve.sh --opt <name> --quant Q4_K_XL
+  ./serve.sh --opt <name1>,<name2> --quant Q4_K_XL
   ```
-  - コンテキスト容量が `32,768` 未満（例：`4,096`）の場合は、短容量での VRAM 増加を防ぐため `CITRI_FULL64=1` を指定していても自動で既存経路へフォールバックします。
-- **両方を併用する場合**:
+- **すべて有効／すべて無効にする**:
   ```sh
-  CITRI_PENALTY_TREE=1 CITRI_FULL64=1 ./serve.sh --quant Q4_K_XL
+  ./serve.sh --opt all --quant Q4_K_XL
+  ./serve.sh --opt none --quant Q4_K_XL
   ```
+- **撤去・整理の手順**:
+  - 上流へ取り込まれた、または不要になったオプトインパッチを撤去する際は、**`patches/local/` からパッチファイルを削除し、`scripts/engine-patches.sh` の `local_opt_patches` から該当 1 行を削除するだけ**で完結します（`serve.sh`・`test/router.sh`・`docs/usage.md` の変更は不要です）。
 - **注意点**:
-  - どちらも既定経路に対して出力トークン列が変化し得ます（`penalty-tree` は幅 8/16 カーネル差・境界差および `T > 0` の直接抽選、`full-attention-k64` は 64 キー単位 softmax・動的 3 分割の丸め順序差による）。出力再現性を優先する場合は既定オフのまま利用してください。
+  - オプトインパッチは既定経路に対して出力トークン列が変化し得ます（`penalty-tree` は幅 8/16 カーネル差・境界差および `T > 0` の直接抽選、`full-attention-k64` は 64 キー単位 softmax・動的 3 分割の丸め順序差による）。出力再現性を優先する場合は既定オフのまま利用してください。
+  - `full-attention-k64` はコンテキスト容量が `32,768` 未満（例：`4,096`）の場合、短容量での VRAM 増加を防ぐため有効指定時でも自動で既存経路へフォールバックします。
   - 簡易比較ベンチマークは `bash bench/local_opts.sh --quick`（約 4 分）、事前確認用は `--precommit`、詳細計測は `--full` で実行できます。
 
 ## 退避・撤去済みのパッチ

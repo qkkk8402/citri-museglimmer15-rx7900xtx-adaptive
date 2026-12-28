@@ -50,6 +50,19 @@ CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 CITRI_BACKPORTS=0 ./serve.sh --quant Q4_K_XL
 ```
 
+### オプトインの独自最適化パッチ（`--opt`）
+
+実験的な独自最適化パッチは出力再現性を維持するため既定でオフです。有効化する場合は `--opt` で指定します（カンマ区切り、複数指定、`all`、`none` に対応）。利用可能な名前と対応する環境変数は `./serve.sh --help` に表示されます。
+
+```bash
+./serve.sh --help
+./serve.sh --opt all
+./serve.sh --opt <name>
+./serve.sh --opt none
+```
+
+`--no-models-autoload` と併用した場合も、指定した設定はルーターからバックエンドへ引き継がれます。各パッチの詳細は [patches/local/README.md](../patches/local/README.md) を参照してください。
+
 ## テキストリクエスト
 
 既定のポートで起動したサーバーに、OpenAI 互換のチャット補完リクエストを送信できます。

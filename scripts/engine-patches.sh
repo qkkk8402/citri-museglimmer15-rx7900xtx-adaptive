@@ -1,10 +1,28 @@
-# Shared by the build and the isolated upstream compatibility check.
+# Shared by the build, serve.sh (--opt), and the isolated upstream compatibility check.
 apply_patch_file() {
-    echo "Applying $2.patch"
-    patch -d "$1" --forward --batch --fuzz=0 -p1 < "$root/patches/$2.patch"
+    local dir=$1 name=$2 file="$root/patches/$2.patch"
+    echo "Applying $name.patch"
+    # Remove files created by this patch so repeated ./build.sh runs are idempotent.
+    awk '
+        /^\+\+\+ / { path=$0; sub(/^\+\+\+ [^\/]+\//, "", path); sub(/\t.*$/, "", path); next }
+        path != "" && /^@@ -0,0 / { print path; path=""; next }
+        { path="" }
+    ' "$file" |
+    while IFS= read -r created; do
+        [[ -n $created && $created != /* && $created != *..* ]] && rm -f "$dir/$created"
+    done
+    patch -d "$dir" --forward --batch --fuzz=0 -p1 < "$file"
 }
 
 upstream_prs=(13)
+
+# Opt-in local patches (default off). Single source of truth for both build and serve.sh --opt.
+# To retire a patch, delete its file under patches/local/ and remove its line below.
+# Format: "opt-name:patch-stem:ENV_VAR:description"
+local_opt_patches=(
+    "penalty-tree:penalty-tree:CITRI_PENALTY_TREE:Use DFlash2 tree verification when sampling penalties are active"
+    "full64:full-attention-k64:CITRI_FULL64:Use KEYS=64 3-split full attention (context >= 32768)"
+)
 
 patch_engine() {
     local pr
@@ -12,10 +30,13 @@ patch_engine() {
         apply_patch_file "$1" "upstream/$pr"
     done
     local name
-    # Remove patch-created shader files before reapplying over an existing build tree.
-    rm -f "$1/shaders/muse_pack_q16.comp" "$1/shaders/muse_prompt_attention_full64.comp"
-    for name in profile-extras portable-shaderc penalty-tree full-attention-k64; do
+    for name in profile-extras portable-shaderc; do
         apply_patch_file "$1" "local/$name"
+    done
+    local entry opt stem env_var desc
+    for entry in "${local_opt_patches[@]}"; do
+        IFS=: read -r opt stem env_var desc <<< "$entry"
+        apply_patch_file "$1" "local/$stem"
     done
 }
 

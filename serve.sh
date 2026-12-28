@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 start_dir=$PWD
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+local_opt_patches=()
+if [[ -f "$script_dir/scripts/engine-patches.sh" ]]; then
+    # shellcheck source=scripts/engine-patches.sh
+    source "$script_dir/scripts/engine-patches.sh"
+fi
+
 usage() {
     cat <<'EOF'
 Usage: ./serve.sh [OPTIONS]
@@ -15,6 +22,7 @@ Start a local Muse Glimmer 1.5 API server.
   --context-size N      Maximum context tokens (CONTEXT_SIZE, default 131072)
   --vision MODE         auto, gpu, cpu or off (VISION, default auto)
   --mmproj FILE         Use a specific vision projector (MMPROJ)
+  --opt LIST            Enable opt-in local patches (comma-separated, all, or none; repeatable)
   --no-models-autoload  Start the router and wait for POST /models/load
   --cvec-mode project   Enable control-vector projection
   --control-vector FILE
@@ -25,6 +33,16 @@ Start a local Muse Glimmer 1.5 API server.
 Generation settings (0 or 1, default 1):
   CITRI_BACKPORTS       Default for backported PR #13
   CITRI_GATE_BESIDE     Overlap prefill attention and gate (64+ rows)
+EOF
+    if (( ${#local_opt_patches[@]} > 0 )); then
+        printf '\nOpt-in local patches (default off; enable via --opt NAME[,...] or --opt all):\n'
+        local entry opt stem env_var desc
+        for entry in "${local_opt_patches[@]}"; do
+            IFS=: read -r opt stem env_var desc <<< "$entry"
+            printf '  %-20s  %s (%s)\n' "$opt" "$desc" "$env_var"
+        done
+    fi
+    cat <<'EOF'
 
 Command-line settings override their environment variables.
 Relative weights and projector paths are resolved from the caller's directory.
@@ -37,6 +55,42 @@ argument_error() {
     exit 2
 }
 
+apply_opt_list() {
+    local list=$1 item entry opt stem env_var desc found
+    [[ -n $list ]] || argument_error '--opt requires a patch name, all, or none'
+    [[ $list != ,* && $list != *, && $list != *,,* ]] || argument_error "Empty entry in --opt '$list'"
+    local items=()
+    IFS=, read -r -a items <<< "$list"
+    for item in "${items[@]}"; do
+        case "$item" in
+            all)
+                for entry in "${local_opt_patches[@]}"; do
+                    IFS=: read -r opt stem env_var desc <<< "$entry"
+                    export "$env_var=1"
+                done
+                ;;
+            none)
+                for entry in "${local_opt_patches[@]}"; do
+                    IFS=: read -r opt stem env_var desc <<< "$entry"
+                    export "$env_var=0"
+                done
+                ;;
+            *)
+                found=0
+                for entry in "${local_opt_patches[@]}"; do
+                    IFS=: read -r opt stem env_var desc <<< "$entry"
+                    if [[ $opt == "$item" ]]; then
+                        export "$env_var=1"
+                        found=1
+                        break
+                    fi
+                done
+                (( found )) || argument_error "Unknown --opt '$item'"
+                ;;
+        esac
+    done
+}
+
 router=0
 backend_args=()
 while (( $# )); do
@@ -45,6 +99,16 @@ while (( $# )); do
         --no-models-autoload)
             (( router == 0 )) || argument_error 'Duplicate --no-models-autoload'
             router=1
+            ;;
+        --opt)
+            if [[ -z ${2:-} || $2 == -* ]]; then
+                argument_error 'Missing value for --opt'
+            fi
+            apply_opt_list "$2"
+            shift
+            ;;
+        --opt=*)
+            apply_opt_list "${1#--opt=}"
             ;;
         --weights-dir|--quant|--mode|--port|--cpus|--context-size|--vision|--mmproj)
             case "$1" in
@@ -99,11 +163,17 @@ for setting in CITRI_BACKPORTS CITRI_GATE_BESIDE; do
     [[ $value == 0 || $value == 1 ]] || argument_error "$setting must be 0 or 1"
     export "$setting=$value"
 done
+for entry in "${local_opt_patches[@]}"; do
+    IFS=: read -r _ _ env_var _ <<< "$entry"
+    value=${!env_var:-0}
+    [[ $value == 0 || $value == 1 ]] || argument_error "$env_var must be 0 or 1"
+    export "$env_var=$value"
+done
 if (( router )); then
     command -v node >/dev/null || { echo 'The router requires Node.js 22.19 or later.' >&2; exit 1; }
-    exec node "$(dirname "$0")/server/router.mjs" "${backend_args[@]}"
+    exec node "$script_dir/server/router.mjs" "${backend_args[@]}"
 fi
-cd "$(dirname "$0")"
+cd "$script_dir"
 weights="${WEIGHTS_DIR:-$PWD/models}"
 if [[ -z ${WEIGHTS_DIR:-} && ! -d "$weights" && -d /usr/local/share/llm-model/muse-glimmer-1.5 ]]; then
     weights=/usr/local/share/llm-model/muse-glimmer-1.5

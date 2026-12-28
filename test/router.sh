@@ -123,4 +123,73 @@ printf fixture > "$iq"
 TARGET_QUANT=IQ4_XS "$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models' "${args[@]}"
 grep -Fzxq "$iq" "$ROUTER_TEST_OUTPUT"
 
+# Fixture-driven --opt tests (decoupled from actual patches in scripts/engine-patches.sh).
+cat > "$launcher_dir/scripts/engine-patches.sh" <<'PATCHES'
+local_opt_patches=(
+    "alpha:alpha-patch:CITRI_TEST_ALPHA:Enable alpha test optimization"
+    "beta:beta-patch:CITRI_TEST_BETA:Enable beta test optimization"
+)
+PATCHES
+
+help_out=$("$launcher_dir/serve.sh" --help)
+grep -Fq 'alpha' <<< "$help_out"
+grep -Fq 'Enable alpha test optimization (CITRI_TEST_ALPHA)' <<< "$help_out"
+grep -Fq 'beta' <<< "$help_out"
+grep -Fq 'Enable beta test optimization (CITRI_TEST_BETA)' <<< "$help_out"
+
+cat > "$fixture/bin/node" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s' "${CITRI_TEST_ALPHA:-unset}${CITRI_TEST_BETA:-unset}" > "$ROUTER_TEST_OUTPUT.opts"
+printf '%s\0' "$@" > "$ROUTER_TEST_OUTPUT"
+STUB
+chmod +x "$fixture/bin/node"
+
+cat > "$fixture/bin/taskset" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s' "${CITRI_TEST_ALPHA:-unset}${CITRI_TEST_BETA:-unset}" > "$ROUTER_TEST_OUTPUT.opts"
+printf '%s\0' "$@" > "$ROUTER_TEST_OUTPUT"
+STUB
+chmod +x "$fixture/bin/taskset"
+
+(
+    unset CITRI_TEST_ALPHA CITRI_TEST_BETA
+    launch=("$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models')
+    "${launch[@]}"
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 00 ]]
+    "${launch[@]}" --opt alpha
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 10 ]]
+    "${launch[@]}" --opt=beta
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 01 ]]
+    "${launch[@]}" --opt alpha,beta
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 11 ]]
+    "${launch[@]}" --opt alpha --opt beta
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 11 ]]
+    "${launch[@]}" --opt all
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 11 ]]
+    CITRI_TEST_ALPHA=1 CITRI_TEST_BETA=1 "${launch[@]}" --opt none
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 00 ]]
+    CITRI_TEST_ALPHA=1 "${launch[@]}"
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 10 ]]
+    "${launch[@]}" --opt all --opt none --opt beta
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 01 ]]
+
+    # Router path exports opt-in env vars and does not forward --opt to router.mjs.
+    rm -f -- "$ROUTER_TEST_OUTPUT" "$ROUTER_TEST_OUTPUT.opts"
+    "$launcher_dir/serve.sh" --no-models-autoload --opt alpha,beta "${args[@]}"
+    [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 11 ]]
+    ! grep -Fzq -- '--opt' "$ROUTER_TEST_OUTPUT"
+
+    # Invalid --opt values and invalid env values fail with exit code 2.
+    rm -f -- "$ROUTER_TEST_OUTPUT"
+    CITRI_TEST_ALPHA=2 check_invalid
+    check_invalid --opt
+    check_invalid --opt=
+    check_invalid --opt unknown
+    check_invalid --opt alpha,
+    check_invalid --opt ,alpha
+    check_invalid --opt alpha,,beta
+)
+
 printf 'Launcher tests passed\n'
