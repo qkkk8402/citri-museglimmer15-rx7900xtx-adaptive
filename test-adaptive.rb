@@ -1,7 +1,7 @@
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   raise "layer group" unless MuseGlimmer::LAYERS_PER_GROUP == 8
   modes = MuseVerifierGraph::WIDTH_MODES.values + MuseVerifierGraph::TAIL_MODES.values +
-          [MuseVerifierGraph::MOVE_MODE, Compute::SAVE_STATE, Compute::LOAD_STATE]
+          [MuseVerifierGraph::MOVE_MODE, Compute::SAVE_STATE, Compute::LOAD_STATE, Compute::CLEAR_STATE]
   raise 'duplicate Vulkan mode' unless modes.uniq == modes && modes.all? { |x| (2..30).cover?(x) }
   raise 'missing width' unless MuseVerifierGraph::WIDTH_MODES.keys.sort == [2,3,4,5,6,7,8,16]
   raise 'lattice size' unless MuseDrafter::PROPOSALS + MuseDrafter::REST == 15

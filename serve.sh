@@ -23,15 +23,8 @@ Start a local Muse Glimmer 1.5 API server.
   -h, --help            Show this help
 
 Generation settings (0 or 1, default 1):
-  CITRI_BACKPORTS       Default for PRs #13, #17 and #20 through #25
-  CITRI_GATE_BESIDE     Overlap prefill attention and gate
-  CITRI_TOOL_NAMESPACE  Recover namespaced tool calls
-  CITRI_CU_TILE64       Use 64-token CU tiles
-  CITRI_XTX_TAILS       Use smaller prefill tail batches
-  CITRI_VERIFY_OPT      Use optimized verification shaders and gate scheduling
-  CITRI_AGENT_TAIL16    Use 16-row verification for supported short prefill tails
-  CITRI_REUSE_ZEROES    Reuse zero strings when clearing checkpoint state
-  CITRI_RETUNE_VERIFY   Use fixed 19.77/19.97 ms verification estimates
+  CITRI_BACKPORTS       Default for backported PR #13
+  CITRI_GATE_BESIDE     Overlap prefill attention and gate (64+ rows)
 
 Experimental adaptive modes:
   CITRI_IQ4_TREE=1      Upstream tree with IQ4_XS kernels and an eight-row default
@@ -105,9 +98,7 @@ case "${VISION-auto}" in
 esac
 # Individual switches take precedence over the common backport default.
 export CITRI_BACKPORTS=${CITRI_BACKPORTS:-1}
-for setting in CITRI_BACKPORTS CITRI_GATE_BESIDE CITRI_TOOL_NAMESPACE \
-               CITRI_CU_TILE64 CITRI_XTX_TAILS CITRI_VERIFY_OPT CITRI_AGENT_TAIL16 \
-               CITRI_REUSE_ZEROES CITRI_RETUNE_VERIFY; do
+for setting in CITRI_BACKPORTS CITRI_GATE_BESIDE; do
     value=${!setting:-$CITRI_BACKPORTS}
     [[ $value == 0 || $value == 1 ]] || argument_error "$setting must be 0 or 1"
     export "$setting=$value"

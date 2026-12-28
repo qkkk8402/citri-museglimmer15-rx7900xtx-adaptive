@@ -8,7 +8,7 @@ API 連携（`router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、
 
 | 設定・機能 | 主な実装箇所 | 評価 | 状況・方針 |
 |---|---|---|---|
-| `CITRI_AGENT_TAIL16=1`（短 prefill 末尾の 16 行化） | [#23](../patches/upstream/23.patch), [設定](../patches/local/generation-options.patch) | **既定で有効** | 独自実装は撤去済み |
+| `CITRI_AGENT_TAIL16=1`（短 prefill 末尾の 16 行化） | 上流 [#23](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/23) に取り込み済み | **上流で既定有効** | バックポート・独自実装とも撤去済み |
 | `CITRI_XTX_POLL=0`（GPU ブロッキング待機） | [xtx.rb](../xtx.rb) | **省 CPU 用（非高速化）** | 省 CPU 運用向けの切替 |
 | `MODE=fixed` / `CITRI_TREE_LIMIT8=1`（検証幅 8 行上限） | [xtx.rb](../xtx.rb), [serve.sh](../serve.sh) | **検証・互換用** | 比較検証・IQ4 8 行運用向け |
 
@@ -24,7 +24,7 @@ API 連携（`router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、
   - 8 ターン模擬エージェント試験（14〜46 tok の短いツール出力、ドラフター＋キャッシュ込み、各ターン 5 周の中央値）:
     - 全 8 ターンすべて短縮（**-11.0% 〜 -32.1%**）、合計 `prompt_ms` **`1,170.74 ms → 912.36 ms`（-22.1%）**。
   - 精度・境界: 1 トークン逐次正解と `n = 9 / 12 / 15 / 16 / 20 / 32 / 48 / 63` の 8/8 で次トークン完全一致。コンテキスト末尾ちょうど（`capacity = 4096` で `pos = 4084 + 12 tok`）や `share_drafter: true`、`--disable-recode`（8 行自動維持）も正常動作。
-- **現状**　`serve.sh` の既定設定で #23 を適用します。`CITRI_AGENT_TAIL16=0` で従来の最大 8 行に戻せます。もともと最大 8 行のモデルでは幅は変わりません。
+- **現状**　PR [#23](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/23) として上流へ取り込まれたため、バックポートおよび切り替えオプションは撤去済みです。もともと最大 8 行のモデルでは幅は変わりません。
 
 ### `CITRI_XTX_POLL=0`（省 CPU 用）
 
@@ -52,7 +52,7 @@ API 連携（`router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、
 - **起動時キャリブレーションの試作（未提出）**　通常の探索を維持し、起動時に 8 行・16 行の検証時間とドラフト時間を測る案も評価しました。以下はこの試作の結果です。
   - 3,582 ラウンドのオフラインシミュレーション（327 W）: 上流 0.4.1 で **+3.40%**（短 +3.7% / 中 +6.2% / 長 +1.7%）、PR `#22` 併用で **+4.36%**（短 +4.1% / 中 +8.1% / 長 +3.2%）。
   - 実機 E2E（327 W、`temp = 1.0`）: `short_code` **+8.0〜+8.5%**、`med_python` **+5.2〜+7.4%**、`short_prose` **+2.2〜+2.7%**（6 ジャンル短プロンプト 294 W では `temp = 1`・`greedy` ともに **+2.5〜+2.6%**）。起動オーバーヘッドは約 350 ms、5 回起動のブレ幅は 0.039 ms。
-- **採用した方式**　起動時の計測負荷を避け、[#25](../patches/upstream/25.patch) で通常探索の 8 行 / 16 行の基準値を 19.23 / 20.77 ms から **19.77 / 19.97 ms** に変更しました。`CITRI_RETUNE_VERIFY=0` で旧値に戻せます。
+- **採用した方式**　起動時の計測負荷を避け、上流 [#25](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/25) で通常探索の 8 行 / 16 行の基準値を 19.23 / 20.77 ms から **19.77 / 19.97 ms** に変更しました（上流取り込みに伴いバックポート撤去済み）。
 
 ### `CITRI_FAST_GREEDY=1`（効果極小）
 
@@ -76,5 +76,5 @@ API 連携（`router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、
 
 ## 関連するその他の独自要素の整理メモ
 
-- **[sparse-page.patch](../patches/local/sparse-page.patch)**（64 KiB スパースページ境界）: 上流 #19 の取り込み時に必要な境界処理がすべて含まれるか確認してから撤去を判断します。
+- **旧 `sparse-page.patch`**（64 KiB スパースページ境界）: 上流 `841a1d5` でセッション領域・共有領域とも 64 KiB 境界へ対応されたため撤去済みです。
 - **IQ4_XS 向け経路**（`CITRI_IQ4_TREE=1`、`CITRI_IQ4_PREFILL=1`、`CITRI_IQ4_ROWS16=1`）: 手元の `UD-IQ4_XS`（14.60 GiB）は `UD-Q4_K_XL`（14.61 GiB）とサイズ差が 7 MB しかない一方、`Q4_K` / `Q5_K` / `IQ3_S` / `Q6_K` / `IQ4_XS`  の 5 型が混在しています。実験用として通常の UD-Q4 比較から除外しています。

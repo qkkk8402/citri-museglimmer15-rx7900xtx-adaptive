@@ -4,13 +4,13 @@
 
 ## ビルドとテスト
 
-`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン 0.4.1 は [engine.lock](../engine.lock)、コア 0.2.1 は [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `fetch.sh` が行い、`compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
+`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン（0.4.2 以降の `main`、`314a07e`）は [engine.lock](../engine.lock)、コア 0.2.2（`6e5afc5`）は [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `fetch.sh` が行い、`compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
 
 ビルド前でも `./test.sh --router-only` でランチャーの引数処理をテストできます。`./build.sh --help` と `./test.sh --help` で利用可能なオプションを確認できます。
 
 ## 上流エンジンとコアの更新
 
-エンジン 0.4.1 には [上流 PR のバックポート](../patches/upstream/README.md) を適用します。更新時は各 PR の適用判定と差分を確認してください。
+エンジン（`engine.lock`）には未収録の [上流 PR のバックポート](../patches/upstream/README.md) のみを適用します。更新時は各 PR の適用判定と差分を確認してください。
 
 最初のビルド後、`./check-upstream.sh [engineSHA [coreSHA]]` で候補の組み合わせを検査できます。省略したコミットはロックファイルの固定値を使います。
 
@@ -25,7 +25,7 @@ core=$(git ls-remote https://github.com/kazuho/citri HEAD | cut -f1)
 
 ## ツリー検証
 
-adaptive の既定はエンジン 0.4.1 の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。サンプリングのペナルティがある場合は直列候補を使います。検証幅には先頭の起点を含みます。
+adaptive の既定は上流の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。サンプリングのペナルティがある場合は直列候補を使います。検証幅には先頭の起点を含みます。
 
 ```bash
 CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
@@ -44,18 +44,11 @@ IQ4_XS の `CITRI_IQ4_TREE=1` は上流の候補選択を使い、検証の既�
 
 ### UD-Q4 のバックポートと生成設定
 
-切り替えを初めて使う前に `./build.sh` で再ビルドします。`./serve.sh` の `CITRI_BACKPORTS` は既定で `1` です。`0` を指定すると、表の8項目の既定値を一括で無効にします。個別に `0` または `1` を指定すると、一括設定より優先されます。この設定で切り替えるのは表の処理です。ビルドにはローカルの互換パッチも適用されます。
+切り替えを初めて使う前に `./build.sh` で再ビルドします。PR #17・#20〜#25（および GPU 側ゼロ初期化）は上流へ取り込まれたため常時有効となり、バックポート切り替えは未収録の PR #13 のみです。`./serve.sh` の `CITRI_BACKPORTS` は既定で `1` です。個別に `0` または `1` を指定すると一括設定より優先されます。
 
 | PR | 環境変数 | `1` の動作 |
 |---|---|---|
 | #13 | `CITRI_GATE_BESIDE` | 64行以上の prefill で attention とゲート射影を並列実行 |
-| #17 | `CITRI_TOOL_NAMESPACE` | ツール呼び出しの名前空間のずれを補正 |
-| #20 | `CITRI_CU_TILE64` | CU モードの INT8 prefill で64トークン幅のタイルを使用 |
-| #21 | `CITRI_XTX_TAILS` | 128・256・384トークンの末尾バッチを選択。対応する IQ4 入力処理では192トークンも候補 |
-| #22 | `CITRI_VERIFY_OPT` | 同期を減らした検証シェーダーと、16行のスライディングウィンドウ付き attention のゲート並列化を使用 |
-| #23 | `CITRI_AGENT_TAIL16` | 16行対応時に64トークン未満の末尾を最大16行で処理。fixed や8行制限時は最大8行 |
-| #24 | `CITRI_REUSE_ZEROES` | 新しい会話で状態を初期化するとき、同じ長さのゼロ文字列を再利用 |
-| #25 | `CITRI_RETUNE_VERIFY` | DFlash2 の8行・16行検証の基準時間を19.77・19.97 msに設定。`0` では19.23・20.77 ms |
 
 リクエストで `reasoning_effort` と `temperature` を省略すると、上流の既定値（`xhigh` と GGUF の温度）を使います。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
 

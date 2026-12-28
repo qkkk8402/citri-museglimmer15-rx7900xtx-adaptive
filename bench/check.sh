@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source portable-env.sh
 bash bench/stride.sh
-export CITRI_XTX_SPV="$PWD/build/optimized" CITRI_XTX_TAILS=1 OMP_NUM_THREADS=4
+export CITRI_XTX_SPV="$PWD/build/optimized" OMP_NUM_THREADS=4
 for quant in IQ4_XS Q4_K_XL; do
     routes=(normal stride)
     if [[ $quant == Q4_K_XL ]]; then routes=(normal); fi

@@ -1,6 +1,8 @@
+diff --git a/src/compute.c b/src/compute.c
+index d1f2040..6564d8c 100644
 --- a/src/compute.c
 +++ b/src/compute.c
-@@ -72,6 +72,8 @@
+@@ -72,6 +72,8 @@ struct Compute {
      VkQueryPool timers;
      float timestamp_ns;
      uint32_t timed_dispatches;
@@ -9,7 +11,7 @@
      VkFence done; /* the completion of runs that this arena starts */
      char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
  };
-@@ -471,6 +473,9 @@
+@@ -447,6 +449,9 @@ int citri_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t len
          if (!wide && (width[0] < '2' || width[0] > '8' || width[1])) { rc = VK_ERROR_INITIALIZATION_FAILED; goto fail; }
          c->profile_mode = wide ? 20 : modes[width[0] - '2'];
      }
@@ -19,7 +21,7 @@
      c->timestamp_ns = timestamps ? props.limits.timestampPeriod : 0;
      if (timestamps && (profile_decode || getenv("CITRI_PROFILE") || c->profile_mode)) {
          VkQueryPoolCreateInfo query = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-@@ -1083,6 +1088,8 @@
+@@ -1059,6 +1064,8 @@ void citri_output(Compute *c, uint64_t offset, uint32_t bytes) {
  int citri_finish(Compute *c) {
      if (c->invalid_transfer) return VK_ERROR_INITIALIZATION_FAILED;
      barrier(c, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
@@ -28,7 +30,7 @@
      return vkEndCommandBuffer(c->cmd);
  }
  
-@@ -1179,6 +1186,11 @@
+@@ -1155,6 +1162,11 @@ int citri_begin_extra(Compute *c, unsigned slot) {
      if (rc != VK_SUCCESS) return rc;
      c->cmd = c->extra[slot];
      c->recording_mode = (int)slot + 2;
@@ -40,7 +42,7 @@
      VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
      rc = vkBeginCommandBuffer(c->cmd, &begin);
      if (rc == VK_SUCCESS && c->profile_mode == c->recording_mode && c->timers)
-@@ -1233,6 +1245,8 @@
+@@ -1219,6 +1231,8 @@ static int run_sequence(Compute **groups, uint32_t count, const uint32_t *steps,
              VkCommandBuffer cmd = mode >= 2 ? c->extra[mode-2] :
                                    mode == 1 ? c->prompt_cmd : (c->decode_cmd ? c->decode_cmd : c->cmd);
              if (!cmd) return VK_ERROR_INITIALIZATION_FAILED;

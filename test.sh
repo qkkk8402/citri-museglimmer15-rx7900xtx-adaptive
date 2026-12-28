@@ -33,15 +33,13 @@ if (( router_only )); then exit 0; fi
     { echo 'Run ./build.sh before running engine tests.' >&2; exit 1; }
 source portable-env.sh
 mkdir -p work/tmp
-export TMPDIR="$PWD/work/tmp" CITRI_XTX_TAILS=1 CITRI_XTX_SPV="$PWD/build/optimized"
+export TMPDIR="$PWD/work/tmp" CITRI_XTX_SPV="$PWD/build/optimized"
 for file in build/optimized/*.spv; do spirv-val --target-env vulkan1.3 "$file"; done
 minitest=("$sysroot"/usr/lib/ruby/gems/3.3.0/gems/minitest-*/lib)
 for mode in engine adaptive; do
     args=(ruby3.3 --disable-gems -Ibuild/"$mode"/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./xtx)
     if [[ ${TEST_CVEC:-0} == 1 ]]; then "${args[@]}" test-quant.rb; fi
     "${args[@]}" -I"${minitest[0]}" test-vision.rb
-    "${args[@]}" test-backports.rb
-    CITRI_RETUNE_VERIFY=0 CITRI_REUSE_ZEROES=0 "${args[@]}" test-backports.rb
     if [[ $mode == adaptive ]]; then
         "${args[@]}" test-adaptive.rb
         "${args[@]}" test-tails.rb
@@ -50,7 +48,6 @@ for mode in engine adaptive; do
             CITRI_IQ4_ROWS16=1 "${args[@]}" test-rows16.rb
             CITRI_GATE_BESIDE=1 CITRI_IQ4_PREFILL=1 "${args[@]}" test-prefill.rb
             CITRI_GATE_BESIDE=0 CITRI_IQ4_PREFILL=1 "${args[@]}" test-prefill.rb
-            CITRI_VERIFY_OPT=0 CITRI_CU_TILE64=0 CITRI_XTX_TAILS=0 "${args[@]}" test-prefill.rb
             CITRI_IQ4_ROWS16=1 "${args[@]}" test-quant.rb
             "${args[@]}" test-cvec.rb
         fi

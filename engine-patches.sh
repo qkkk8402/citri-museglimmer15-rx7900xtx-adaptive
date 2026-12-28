@@ -4,7 +4,7 @@ apply_patch_file() {
     patch -d "$1" --forward --batch --fuzz=0 -p1 < "$root/patches/$2.patch"
 }
 
-upstream_prs=(17 20 21 22 13 23 24 25)
+upstream_prs=(13)
 
 patch_engine() {
     local pr
@@ -12,7 +12,7 @@ patch_engine() {
         apply_patch_file "$1" "upstream/$pr"
     done
     local name
-    for name in generation-options sparse-page profile-extras portable-shaderc; do
+    for name in profile-extras portable-shaderc; do
         apply_patch_file "$1" "local/$name"
     done
 }

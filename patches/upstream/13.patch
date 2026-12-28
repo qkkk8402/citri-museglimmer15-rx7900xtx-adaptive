@@ -1,9 +1,15 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+index 6bdf30c..49438d1 100644
 --- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
 +++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
-@@ -61,3 +61,5 @@
+@@ -61,7 +61,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # the operands of both apart; schedule_prompt_attention swaps the two.
+     def prompt_operations
        @gates_beside_attention = {}
 -      return super unless @batch.between?(2, 16)
 +      # Wide prefill can use the same overlap as verification.
 +      beside = @batch.between?(2, 16) || (@batch >= 64 && ENV['CITRI_GATE_BESIDE'] != '0')
 +      return super unless beside
        ops = super.dup
+       ops.select { |kernel, _, _| kernel == 1 }.each do |attention|
+         at = ops.index { |op| op.equal?(attention) }

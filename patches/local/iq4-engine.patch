@@ -1,35 +1,20 @@
---- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
-+++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
-@@ -12,9 +12,12 @@
-   class MuseVerifierGraph < MuseGlimmer
-     WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4, 16=>20}.freeze
-     # Smaller prompt-batch tails recorded in the backbone; the head graph has 16 rows.
--    TAIL_MODES = {128=>26, 256=>27, 384=>28}.freeze
-+    TAIL_MODES = {128=>26, 192=>8, 256=>27, 384=>28}.freeze
-+
-     def self.tail_modes
--      ENV['CITRI_XTX_TAILS'] == '0' ? {} : TAIL_MODES
-+      return {} if ENV['CITRI_XTX_TAILS'] == '0'
-+
-+      MuseGlimmer::IQ4_PREFILL ? TAIL_MODES : TAIL_MODES.reject { |width, _| width == 192 }
-     end
-     # Moves the accepted rows of a verification that branched (muse_move_rows).
-     MOVE_MODE = 5
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index 32fc972..bad1d47 100644
 --- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 +++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
-@@ -95,7 +95,7 @@
+@@ -95,7 +95,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
      # Prompt projections of one input (Q/K/V/gate, FFN gate and up) run
      # without barriers between them, so that the small K and V products
      # share the GPU with the others.
--    PROMPT_PROJECTIONS = %w[muse_matrix_int8 muse_matrix_int8_64 muse_matrix_swiglu muse_matrix_swiglu_64 muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 qwen4_backbone_wmma tile_prompt qwen4_verify_partial muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_rows2 muse_rows4 muse_rows8].freeze
-+    PROMPT_PROJECTIONS = %w[iq4_prefill_128 iq4_prefill_128_swiglu iq4_prefill_192 iq4_prefill_192_swiglu muse_verify_rows16 muse_verify_rows_swiglu16 muse_matrix_int8 muse_matrix_int8_64 muse_matrix_swiglu muse_matrix_swiglu_64 muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 qwen4_backbone_wmma tile_prompt qwen4_verify_partial muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_rows2 muse_rows4 muse_rows8].freeze
+-    PROMPT_PROJECTIONS = %w[muse_matrix_int8 muse_matrix_swiglu muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 qwen4_backbone_wmma tile_prompt qwen4_verify_partial muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_rows2 muse_rows4 muse_rows8].freeze
++    PROMPT_PROJECTIONS = %w[iq4_prefill_128 iq4_prefill_128_swiglu iq4_prefill_192 iq4_prefill_192_swiglu muse_verify_rows16 muse_verify_rows_swiglu16 muse_matrix_int8 muse_matrix_swiglu muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 qwen4_backbone_wmma tile_prompt qwen4_verify_partial muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_rows2 muse_rows4 muse_rows8].freeze
      def build_prompt_schedule
        # Each schedule (the prompt batch, verification widths) fuses its own.
        @fused_stats = {}
-@@ -190,7 +190,20 @@
+@@ -190,7 +190,20 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
        super
      end
-     WAVE32 = (%w[tile_matvec qwen4_backbone_wmma muse_matrix_int8 muse_matrix_int8_64 muse_matrix_swiglu muse_matrix_swiglu_64 muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 muse_prompt_attention muse_prompt_attention4 muse_prompt_attention_full muse_prompt_attention_short muse_prompt_attention4_short muse_prompt_attention_full_short] + [1, 2, 4, 8].flat_map { |t| %w[muse_verify_rows muse_verify_rows_swiglu muse_rows muse_rows_swiglu].map { |name| "#{name}#{t}" } }).freeze
+     WAVE32 = (%w[tile_matvec qwen4_backbone_wmma muse_matrix_int8 muse_matrix_swiglu muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 muse_prompt_attention muse_prompt_attention4 muse_prompt_attention_full muse_prompt_attention_full_short] + [1, 2, 4, 8].flat_map { |t| %w[muse_verify_rows muse_verify_rows_swiglu muse_rows muse_rows_swiglu].map { |name| "#{name}#{t}" } }).freeze
 -    def variant_loader(shader) = WAVE32.include?(shader) ? :add_wave32_variant : super
 +    IQ4_PREFILL = ENV['TARGET_QUANT'] == 'IQ4_XS' && ENV['CITRI_IQ4_PREFILL'] == '1' && !ENV['CITRI_MUSE_BACKBONE']
 +
@@ -48,8 +33,8 @@
      # Matrix prompt attention stages each K/V chunk for this many query heads.
      def prompt_attention_waves = 8
      def prompt_attention_kernel = 'muse_prompt_attention'
-@@ -235,14 +248,14 @@
-         return MuseGlimmer.matrix_rows == 64 ? 'muse_matrix_int8_64' : 'muse_matrix_int8'
+@@ -235,14 +248,14 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         return 'muse_matrix_int8'
        end
        # muse_verify_rows reads every compact format (gate and up sharing
 -      # one) for up to eight rows.
@@ -66,28 +51,52 @@
               BACKBONE_FORMATS.include?(first) && [0, first].include?(second)
          return :tile
        end
-@@ -296,6 +309,10 @@
- 
-     # Shader, output rows, token panel, and output rows after fused SwiGLU.
-     def matrix_grid(shader)
-+      if IQ4_PREFILL && shader == 'muse_matrix_f16'
+@@ -287,16 +300,21 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       when :tile then return super
+       end
+       shader = route
+-      matrix = prompt_kernel(shader, [first, 0])
++      name, tile, panel, fused_tile = if IQ4_PREFILL && shader == 'muse_matrix_f16'
 +        tokens = @batch == 192 ? 192 : 128
-+        return ["iq4_prefill_#{tokens}", 64, tokens, 32]
++        ["iq4_prefill_#{tokens}", 64, tokens, 32]
++      else
++        t = shader == 'muse_matrix_int8' ? 64 : 128
++        [shader, t, t, 64]
 +      end
-       return [shader, 128, 128, 64] unless shader == 'muse_matrix_int8_64'
- 
-       CU_TILE64 ? [shader, 64, 64, 64] : [shader, 64, 128, 32]
-@@ -344,7 +361,8 @@
++      matrix = prompt_kernel(name, [first, 0])
+       op_args = args
+       if shader == 'muse_matrix_f16'
+         args = args.dup
+         args[0] = expanded_codes(args[1], args[3])
+       end
+-      # Rows and tokens of a workgroup (the fused kernels write 64 rows).
+-      tile = shader == 'muse_matrix_int8' ? 64 : 128
+       if second.zero?
+-        @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/tile]
++        @prompt_dispatches << [matrix, args.pack('L16'), rows/tile, @batch/panel]
+         @expanded_until = @prompt_dispatches.size
+         return
+       end
+@@ -309,7 +327,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
          stats = @swiglu_stats.fetch(rows)
          params = args.dup
          params[10], params[11] = stats, @strides.fetch(stats)
--        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/fused_tile, @batch/panel]
+-        @prompt_dispatches << [prompt_kernel(SWIGLU_KERNELS.fetch(shader), [first, 0]), params.pack('L16'), rows/64, @batch/tile]
 +        fused = name == shader ? SWIGLU_KERNELS.fetch(shader) : "#{name}_swiglu"
 +        @prompt_dispatches << [prompt_kernel(fused, [first, 0]), params.pack('L16'), rows/fused_tile, @batch/panel]
          @expanded_until = @prompt_dispatches.size
          @fused_stats[stats_op[2].object_id] = [stats_op[2][6], stats]
          return
-@@ -385,7 +403,8 @@
+@@ -318,7 +337,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       [[gate, args[4]], [up, args[5]]].each do |out, weight|
+         params = args.dup
+         params[2], params[4], params[5] = out, weight, 0
+-        @prompt_dispatches << [matrix, params.pack('L16'), rows/tile, @batch/tile]
++        @prompt_dispatches << [matrix, params.pack('L16'), rows/tile, @batch/panel]
+       end
+       @expanded_until = @prompt_dispatches.size
+       prompt_op(0, (rows + 63) / 64, [3, gate, up, args[2], rows] + [0]*11, 0, @batch)
+@@ -350,7 +369,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
        # the vector units, which bind at 16 rows (the drafter's block), where
        # muse_verify_int8's matrix products are faster. CITRI_MUSE_VERIFY_ROWS=0
        # selects muse_verify_int8 throughout.
@@ -97,7 +106,7 @@
        rows_groups = rows/(strips ? 32 : 8)
        if second.zero?
          params[10] = @peak_of.fetch(args[1], 0)
-@@ -510,7 +529,7 @@
+@@ -475,7 +495,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
      def prepare_prompt_workspace
        # muse_matrix_f16's activations (reserved before the prompt parameters,
        # which follow the arena's words).
@@ -106,3 +115,38 @@
          @expanded ||= reserve(@batch * [meta('feed_forward_length'), @emb].max / 2)
        end
        @gate_up_rows ||= {}
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+index 49438d1..ecca5f7 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -12,7 +12,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   class MuseVerifierGraph < MuseGlimmer
+     WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4, 16=>20}.freeze
+     # Smaller prompt-batch tails recorded in the backbone; the head graph has 16 rows.
+-    TAIL_MODES = {128=>26, 256=>27, 384=>28}.freeze
++    TAIL_MODES = {128=>26, 192=>8, 256=>27, 384=>28}.freeze
++
++    def self.tail_modes
++      MuseGlimmer::IQ4_PREFILL ? TAIL_MODES : TAIL_MODES.reject { |width, _| width == 192 }
++    end
+     # Moves the accepted rows of a verification that branched (muse_move_rows).
+     MOVE_MODE = 5
+     attr_reader :tap
+@@ -158,7 +162,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       prefill_first = @last_prompt_span.first
+       main = [@prompt_base, @prompt_params, @prompt_dispatches]
+       @tails = {}
+-      TAIL_MODES.each_key do |width|
++      self.class.tail_modes.each_key do |width|
+         next if width >= widest
+         @batch = width
+         super
+@@ -373,7 +377,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         n = [rest, batched ? @batch : short].min
+         slice = ids.slice(offset, n)
+         if batched
+-          width = tails && MuseVerifierGraph::TAIL_MODES.keys.find { |w| n <= w && w < @batch }
++          width = tails && MuseVerifierGraph.tail_modes.keys.find { |w| n <= w && w < @batch }
+           forward(slice, width ? MuseVerifierGraph::TAIL_MODES.fetch(width) : 1, false, pad: width || @batch)
+         else
+           width = n > 8 ? 16 : n
