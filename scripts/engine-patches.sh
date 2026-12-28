@@ -12,7 +12,7 @@ patch_engine() {
         apply_patch_file "$1" "upstream/$pr"
     done
     local name
-    for name in profile-extras portable-shaderc; do
+    for name in profile-extras portable-shaderc penalty-tree; do
         apply_patch_file "$1" "local/$name"
     done
 }
