@@ -12,7 +12,9 @@ patch_engine() {
         apply_patch_file "$1" "upstream/$pr"
     done
     local name
-    for name in profile-extras portable-shaderc penalty-tree; do
+    # Remove patch-created shader files before reapplying over an existing build tree.
+    rm -f "$1/shaders/muse_pack_q16.comp" "$1/shaders/muse_prompt_attention_full64.comp"
+    for name in profile-extras portable-shaderc penalty-tree full-attention-k64; do
         apply_patch_file "$1" "local/$name"
     done
 }

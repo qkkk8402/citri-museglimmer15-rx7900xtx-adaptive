@@ -39,6 +39,7 @@ minitest=("$sysroot"/usr/lib/ruby/gems/3.3.0/gems/minitest-*/lib)
 args=(ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./server/xtx)
 "${args[@]}" -I"${minitest[0]}" test/vision.rb
 "${args[@]}" test/adaptive.rb
+"${args[@]}" test/full64.rb
 "${args[@]}" test/tails.rb
 if [[ ${TEST_CVEC:-0} == 1 ]]; then
     "${args[@]}" test/quant.rb

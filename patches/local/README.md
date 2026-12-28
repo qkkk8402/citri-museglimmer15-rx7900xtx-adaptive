@@ -7,6 +7,7 @@
 | 共通 | [profile-extras.patch](profile-extras.patch) | 常時適用 | GPU 計測用の追加コマンド（`CITRI_PROFILE_EXTRAS=1` で記録） |
 | 共通 | [portable-shaderc.patch](portable-shaderc.patch) | 常時適用 | ローカルの shaderc を使ったビルド |
 | 共通（オプトイン） | [penalty-tree.patch](penalty-tree.patch) | **既定オフ** | `CITRI_PENALTY_TREE=1` で有効化。ペナルティ有効時も DFlash2 ツリー検証を使用 |
+| 共通（オプトイン） | [full-attention-k64.patch](full-attention-k64.patch) | **既定オフ** | `CITRI_FULL64=1` で有効化（`capacity >= 32,768` のみ自動適用）。`KEYS=64` 動的 3 分割 Full-Attention |
 | CVEC シェーダー | [cvec-norm.patch](cvec-norm.patch), [project.glsl](project.glsl) | 常時ビルド | 制御ベクトルの適用（`CITRI_CVEC` 指定時に使用） |
 
 ## オプトイン高速化パッチの使い方

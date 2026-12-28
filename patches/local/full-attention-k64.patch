@@ -1,0 +1,394 @@
+diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk	2026-12-28 16:54:11.000000000 +0900
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk	2026-12-29 03:30:47.342295496 +0900
+@@ -16,8 +16,8 @@
+ 
+ # The kernels Muse Glimmer loads (see lib/citri/engine/museglimmer15/rx7900xtx).
+ SHADERS = decode_muse decode_muse_prompt dflash2_top16 muse_attention muse_attention_prompt muse_features \
+-    muse_expand_codes muse_matrix_f16 muse_matrix_f16_swiglu muse_matrix_int8 muse_matrix_swiglu muse_move_rows muse_norm muse_norm_scalar muse_prompt_attention muse_prompt_attention4 \
+-    muse_prompt_attention_full muse_prompt_attention_full_short muse_rows1 muse_rows2 muse_rows4 muse_rows8 muse_rows_swiglu1 muse_rows_swiglu2 muse_rows_swiglu4 muse_rows_swiglu8 muse_selector muse_verify_f16 muse_verify_int8 \
++    muse_expand_codes muse_matrix_f16 muse_matrix_f16_swiglu muse_matrix_int8 muse_matrix_swiglu muse_move_rows muse_norm muse_norm_scalar muse_pack_q16 muse_prompt_attention muse_prompt_attention4 \
++    muse_prompt_attention_full muse_prompt_attention_full64 muse_prompt_attention_full_short muse_rows1 muse_rows2 muse_rows4 muse_rows8 muse_rows_swiglu1 muse_rows_swiglu2 muse_rows_swiglu4 muse_rows_swiglu8 muse_selector muse_verify_f16 muse_verify_int8 \
+     muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_verify_rows_swiglu2 muse_verify_rows_swiglu4 muse_verify_rows_swiglu8 \
+     muse_verify_swiglu prepare prepare_prompt prompt_attention qwen4_backbone_wmma qwen4_verify_partial \
+     tile_matvec tile_prompt
+@@ -70,6 +70,9 @@
+ build/muse_norm_scalar.spv: shaders/muse_norm_scalar.comp | build
+ 	glslc --target-env=vulkan1.3 -O $< -o $@
+ 
++build/muse_pack_q16.spv: shaders/muse_pack_q16.comp | build
++	glslc --target-env=vulkan1.3 -O $< -o $@
++
+ build/muse_prompt_attention.spv: shaders/muse_prompt_attention.comp $(RELAX) | build
+ 	glslc --target-env=vulkan1.3 -O $< -o $@.strict
+ 	$(RUBY) $(RELAX) $@.strict $@
+@@ -82,6 +85,10 @@
+ 	glslc --target-env=vulkan1.3 -DROLES -DFULL_CACHE -O $< -o $@.strict
+ 	$(RUBY) $(RELAX) $@.strict $@
+ 
++build/muse_prompt_attention_full64.spv: shaders/muse_prompt_attention_full64.comp $(RELAX) | build
++	glslc --target-env=vulkan1.3 -O $< -o $@.strict
++	$(RUBY) $(RELAX) $@.strict $@
++
+ build/muse_prompt_attention_full_short.spv: shaders/muse_prompt_attention.comp $(RELAX) | build
+ 	glslc --target-env=vulkan1.3 -DFULL_CACHE -O $< -o $@.strict
+ 	$(RUBY) $(RELAX) $@.strict $@
+diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb	2026-12-29 03:30:47.332069788 +0900
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb	2026-12-29 03:30:47.352841233 +0900
+@@ -193,7 +193,7 @@
+       @words = (@words + 15) & ~15 unless @owner || @weights.key?(@layer ? "blk.#{@layer}.#{name}" : name)
+       super
+     end
+-    WAVE32 = (%w[tile_matvec qwen4_backbone_wmma muse_matrix_int8 muse_matrix_swiglu muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 muse_prompt_attention muse_prompt_attention4 muse_prompt_attention_full muse_prompt_attention_full_short] + [1, 2, 4, 8].flat_map { |t| %w[muse_verify_rows muse_verify_rows_swiglu muse_rows muse_rows_swiglu].map { |name| "#{name}#{t}" } }).freeze
++    WAVE32 = (%w[tile_matvec qwen4_backbone_wmma muse_matrix_int8 muse_matrix_swiglu muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 muse_prompt_attention muse_prompt_attention4 muse_prompt_attention_full muse_prompt_attention_full64 muse_prompt_attention_full_short] + [1, 2, 4, 8].flat_map { |t| %w[muse_verify_rows muse_verify_rows_swiglu muse_rows muse_rows_swiglu].map { |name| "#{name}#{t}" } }).freeze
+     def variant_loader(shader) = WAVE32.include?(shader) ? :add_wave32_variant : super
+     # Matrix prompt attention stages each K/V chunk for this many query heads.
+     def prompt_attention_waves = 8
+@@ -445,6 +445,11 @@
+     # gets 192 (96 for up to eight rows, whose workgroups take twice the
+     # heads): 32 splits left processors idle, and 72 cost more to merge.
+     FULL_SPLIT = 8192
++    # Opt-in symmetric KEYS=64 L1-cached-Q full-attention (CITRI_FULL64=1):
++    # uses 3 dynamic splits (192 WGs = 2x96 CUs on RX 7900 XTX) and is guarded
++    # to capacity >= 32,768 so small contexts do not pay extra partial/Q16 VRAM.
++    FULL64_SPLITS = 3
++    FULL64_MIN_CAPACITY = 32_768
+     SHORT_SPLITS = 32
+     SHORT_FULL_SPLITS = 48
+     # A full cache longer than FULL_SPLITS fixed splits (262,144 positions)
+@@ -453,8 +458,15 @@
+     # leave room for fewer prompt rows per pass.
+     FULL_SPLITS = 32
+     def matrix_prompt_attention? = (@batch % 16).zero? || @batch < 16
+-    def written_splits?(args) = args[10].zero? && @batch > 16 && matrix_prompt_attention? &&
+-                                (@capacity + FULL_SPLIT - 1) / FULL_SPLIT > FULL_SPLITS
++    def full64_attention?(args)
++      ENV['CITRI_FULL64'] == '1' && @capacity >= FULL64_MIN_CAPACITY &&
++        matrix_prompt_attention? && args[10].zero? && @batch > 8 && (args[7] % 16).zero?
++    end
++    def written_splits?(args)
++      return true if @batch > 16 && full64_attention?(args)
++      args[10].zero? && @batch > 16 && matrix_prompt_attention? &&
++        (@capacity + FULL_SPLIT - 1) / FULL_SPLIT > FULL_SPLITS
++    end
+     def prompt_split(args)
+       positions = args[10].zero? ? @capacity : args[10]
+       short = args[10].zero? ? SHORT_FULL_SPLITS : SHORT_SPLITS
+@@ -463,6 +475,7 @@
+       matrix_prompt_attention? ? FULL_SPLIT : PROMPT_TILE
+     end
+     def prompt_tiles(args)
++      return FULL64_SPLITS if @batch > 16 && full64_attention?(args)
+       return FULL_SPLITS if written_splits?(args)
+       ((args[10].zero? ? @capacity : args[10]) + prompt_split(args) - 1) / prompt_split(args)
+     end
+@@ -485,6 +498,14 @@
+       @gate_up_rows ||= {}
+       @swiglu_stats ||= {}
+       @verify_peaks = {}
++      @q16 ||= {}
++      if @dispatches.any? { |k, _, a| k == 1 && full64_attention?(a) }
++        padded = (@batch + 15) & ~15
++        need = padded * meta('attention.head_count') * (meta('attention.key_length') / 2)
++        bucket = @batch > 16 ? :prefill : :short
++        cur_buf, cur_words = @q16[bucket]
++        @q16[bucket] = [reserve(need), need] if !cur_buf || need > cur_words
++      end
+       # Attention partials outlive this schedule's preparation: schedules
+       # with the same stride and slot count (the verification widths, all
+       # at sixteen slots) share them, and narrower prompt tails reuse the
+@@ -534,7 +555,15 @@
+         heads_total = kvheads * repeat
+         split = prompt_split(args)
+         # Over a full cache, prompt batches and short ones have their own.
++        use_full64 = full64_attention?(args)
++        q16_buf = use_full64 ? @q16.fetch(@batch > 16 ? :prefill : :short).first : nil
++        if use_full64
++          padded = (@batch + 15) & ~15
++          pack_params = [q, q16_buf, heads_total, @batch, padded].fill(0, 5...16).pack('L16')
++          @prompt_dispatches << [prompt_kernel('muse_pack_q16'), pack_params, heads_total, padded / 16]
++        end
+         kernel = if !ring.zero? then prompt_attention_kernel
++                 elsif use_full64 then 'muse_prompt_attention_full64'
+                  elsif @batch <= 16 then 'muse_prompt_attention_full_short'
+                  else 'muse_prompt_attention_full'
+                  end
+@@ -542,16 +571,17 @@
+         collect = merge.dup
+         collect[1], collect[6], collect[7] = partial, tiles, split
+         if @batch <= 16 || written_splits?(args)
+-          # Short batches, and long full caches, size their splits from the
+-          # batch's last position.
++          # Short batches, and full64 / long full caches, size their splits from
++          # the batch's last position.
+           split = 0
+           collect[7], collect[11], collect[12], collect[13] = 1, 1, pos+@batch-1, ring
+         end
+         (0...@batch).step(slots) do |first|
+           count = [slots, @batch-first].min
+-          params = [q, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
+-          # Up to eight tokens, a wave covers two query heads.
+-          head_groups = heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
++          q_arg = use_full64 ? q16_buf : q
++          params = [q_arg, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
++          # Up to eight tokens, a wave covers two query heads; full64 covers 16 heads/WG.
++          head_groups = use_full64 ? heads_total/16 : heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
+           @prompt_dispatches << [kernel, params.fill(0, params.size...16).pack('L16'), [tiles, head_groups], (count+15)/16]
+           # Op 31 merges a head's few splits in one workgroup. Short batches
+           # (verification, the drafter) split 16 ways and keep op 13.
+diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb	2026-12-29 03:30:47.332400689 +0900
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb	2026-12-29 03:30:47.344403601 +0900
+@@ -94,8 +94,10 @@
+       gate = @prompt_dispatches.pop
+       at = @prompt_dispatches.size
+       super
+-      @prompt_dispatches[at][4] = true
+-      @prompt_dispatches.insert(at+1, gate)
++      pack_k = @prompt_kernels[['muse_pack_q16', nil, nil]]
++      attn_at = @prompt_dispatches[at]&.first == pack_k ? at + 1 : at
++      @prompt_dispatches[attn_at][4] = true
++      @prompt_dispatches.insert(attn_at+1, gate)
+     end
+ 
+     def layer_input(h, layer)
+diff -ruN a/shaders/muse_pack_q16.comp b/shaders/muse_pack_q16.comp
+--- a/shaders/muse_pack_q16.comp	1970-01-01 09:00:00.000000000 +0900
++++ b/shaders/muse_pack_q16.comp	2026-12-29 03:30:47.340250488 +0900
+@@ -0,0 +1,19 @@
++#version 460
++#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
++#extension GL_EXT_control_flow_attributes : require
++// Pack rotated FP32 queries [token][head][128] into FP16 [head][padded_batch][64]
++// (clamping tail rows past `batch` to `batch-1`) so muse_prompt_attention_full64
++// can stream 16-token tiles per head directly from L0/L1 cache without staging Q in LDS.
++layout(local_size_x=64) in;
++layout(binding=0,std430) buffer Arena { uint w[]; };
++layout(push_constant) uniform Params { uint q,q16,heads,batch,padded_batch; } p;
++
++void main() {
++    uint h=gl_WorkGroupID.x, t0=gl_WorkGroupID.y*16, tid=gl_LocalInvocationID.x;
++    uint dst_base=p.q16+(h*p.padded_batch+t0)*64+tid;
++    [[unroll]] for(uint r=0;r<16;r++) {
++        uint tok=min(t0+r,p.batch-1);
++        uint src=p.q+(tok*p.heads+h)*128+2*tid;
++        w[dst_base+r*64]=packFloat2x16(f16vec2(uintBitsToFloat(w[src]),uintBitsToFloat(w[src+1])));
++    }
++}
+diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_attention_full64.comp
+--- a/shaders/muse_prompt_attention_full64.comp	1970-01-01 09:00:00.000000000 +0900
++++ b/shaders/muse_prompt_attention_full64.comp	2026-12-29 03:30:47.341257678 +0900
+@@ -0,0 +1,212 @@
++#version 460
++#extension GL_KHR_cooperative_matrix : require
++#extension GL_KHR_memory_scope_semantics : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_shuffle : require
++#extension GL_KHR_shader_subgroup_vote : require
++#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_EXT_control_flow_attributes : require
++// Symmetric 2xQ Full-Attention with KEYS=64 and FP16 Q read from L0/L1 cache:
++// - 8 waves32 (256 threads) cover 16 query heads = 1 entire K/V head per workgroup
++//   (2 heads per wave, 16 tokens per tile).
++// - Q is pre-packed as FP16 [head][padded_batch][64] (muse_pack_q16) and loaded
++//   directly via L0/L1 cache; every Q load feeds 4 WMMAs (t=0..3) and every K/V
++//   LDS load feeds 2 WMMAs (n=0..1).
++// - Eliminates ROLES WEIGHTS LDS handoff, scoring/summing 25% barrier imbalance,
++//   and halves barriers & online-softmax rescaling vs KEYS=32.
++// - Conflict-free 64-bit LDS strides: KEY_STRIDE=66, VALUE_STRIDE=34 (34.8 KiB).
++#define WAVES 8
++#define KEYS 64
++layout(local_size_x=32*WAVES) in;
++layout(binding=0,std430) buffer Arena { uint w[]; };
++layout(binding=0,std430) buffer FloatArena { float values[]; };
++// q: FP16 packed queries [head][padded_batch][64] (stride = 64 words per token).
++// All other push constants match muse_prompt_attention.comp.
++layout(push_constant) uniform Params { uint q,k,v,partial,pos,heads,kvheads,splits,split,ring,window,first,batch,noncausal,rope,seen; } p;
++
++#define DIM 128
++#define MAT(T,U) coopmat<T,gl_ScopeSubgroup,16,16,U>
++#define KEY_STRIDE ((DIM+4)/2)
++#define VALUE_STRIDE ((KEYS+4)/2)
++#define K_WORDS (KEYS*KEY_STRIDE)
++#define V_WORDS (DIM*VALUE_STRIDE)
++#define VALUES K_WORDS
++shared uint staged[K_WORDS+V_WORDS];
++
++uint last, last_slot, split_end, batch_base, seen_rows;
++bool visible(uint slot,uint pos) {
++    if(slot>=split_end) return false;
++    if(p.seen!=0 && slot>=batch_base) return ((seen_rows>>(slot-batch_base))&1u)!=0;
++    return slot<=pos || p.noncausal!=0;
++}
++
++void fetch_k(uint slot0,uint kvhead,out uint kr[5]) {
++    uint b=gl_LocalInvocationIndex; // 0..255 (64 keys x 4 groups)
++    uint key=b/4, part=b%4;
++    uint at=p.k+((min(slot0+key,last_slot)*p.kvheads+kvhead)*(DIM/32)+part)*5;
++    [[unroll]] for(uint j=0;j<5;j++) kr[j]=w[at+j];
++}
++void fetch_v(uint slot0,uint kvhead,out uint vr[5]) {
++    uint b=gl_LocalInvocationIndex; // 0..255 (64 keys x 4 groups)
++    uint key=2*(b/8)+b%2, part=(b/2)%4;
++    uint at=p.v+((min(slot0+key,last_slot)*p.kvheads+kvhead)*(DIM/32)+part)*5;
++    [[unroll]] for(uint j=0;j<5;j++) vr[j]=w[at+j];
++}
++void stage_k(uint kr[5]) {
++    uint b=gl_LocalInvocationIndex;
++    vec2 factors=unpackHalf2x16(kr[0]);
++    uint at=(b/4)*KEY_STRIDE+(b%4)*16;
++    [[unroll]] for(uint g=0;g<4;g++) {
++        uint even=kr[1+g]&0x0f0f0f0fu, odd=(kr[1+g]>>4)&0x0f0f0f0fu;
++        [[unroll]] for(uint j=0;j<4;j++)
++            staged[at+4*g+j]=packFloat2x16(f16vec2((float((even>>(8*j))&255u)+factors.y)*factors.x,(float((odd>>(8*j))&255u)+factors.y)*factors.x));
++    }
++}
++void stage_v(uint vr[5]) {
++    uint b=gl_LocalInvocationIndex;
++    vec2 factors=unpackHalf2x16(vr[0]);
++    uint second=b%2, at=VALUES+(((b/2)%4)*32+16*second)*VALUE_STRIDE+b/8;
++    [[unroll]] for(uint gp=0;gp<2;gp++) {
++        uint el=vr[1+gp]&0x0f0f0f0fu, ol=(vr[1+gp]>>4)&0x0f0f0f0fu;
++        uint eh=vr[3+gp]&0x0f0f0f0fu, oh=(vr[3+gp]>>4)&0x0f0f0f0fu;
++        [[unroll]] for(uint j=0;j<4;j++) {
++            uint low=packFloat2x16(f16vec2((float((el>>(8*j))&255u)+factors.y)*factors.x,(float((ol>>(8*j))&255u)+factors.y)*factors.x));
++            uint high=packFloat2x16(f16vec2((float((eh>>(8*j))&255u)+factors.y)*factors.x,(float((oh>>(8*j))&255u)+factors.y)*factors.x));
++            uint own=second==0 ? low : high, other=subgroupShuffleXor(second==0 ? high : low,1);
++            uint a=second==0 ? own : other, c=second==0 ? other : own;
++            uint jj=4*gp+j;
++            staged[at+2*jj*VALUE_STRIDE]=(a&0xffffu)|(c<<16);
++            staged[at+(2*jj+1)*VALUE_STRIDE]=(a>>16)|(c&0xffff0000u);
++        }
++    }
++}
++
++void main() {
++    uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID;
++    uint column=lane%16, half_row=lane/16;
++    uint split=gl_WorkGroupID.x, token0=p.first+gl_WorkGroupID.y*16;
++    uint head_base=gl_WorkGroupID.z*(2*WAVES), kvhead=head_base/(p.heads/p.kvheads);
++
++    last=w[p.pos+p.batch-1];
++    last_slot=last;
++    uint top=0, bottom=0xffffffffu;
++    for(uint r=0;r<16;r++) { uint at=w[p.pos+min(token0+r,p.batch-1)]; top=max(top,at); bottom=min(bottom,at); }
++    // Match decode.comp op 13/op 31 dynamic split rounding (multiples of 32);
++    // visible() clamps at split_end so a trailing 32-key half-chunk is masked cleanly.
++    uint size=p.split!=0 ? p.split : ((last_slot+p.splits)/p.splits+31)/32*32;
++    uint begin=split*size, end=min(begin+size,last_slot+1);
++    if(p.noncausal==0) end=min(end,top+1);
++    if(begin>=end) return;
++    split_end=end;
++
++    for(uint i=gl_LocalInvocationIndex;i<128;i+=32*WAVES)
++        staged[i]=packFloat2x16(f16vec2(float16_t(2*i),float16_t(2*i+1)));
++    barrier();
++    bool expected;
++    {
++        MAT(float16_t,gl_MatrixUseAccumulator) index;
++        MAT(float16_t,gl_MatrixUseB) bindex;
++        coopMatLoad(index,staged,0,8,gl_CooperativeMatrixLayoutRowMajor);
++        coopMatLoad(bindex,staged,0,8,gl_CooperativeMatrixLayoutRowMajor);
++        bool ok=index.length()==8 && bindex.length()==16;
++        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2*i+lane/16)*16+lane%16;
++        for(uint e=0;e<16 && ok;e++) ok=uint(bindex[e])==e*16+lane%16;
++        expected=subgroupAll(ok);
++    }
++    barrier();
++
++    uint token_pos=w[p.pos+min(token0+column,p.batch-1)];
++    if(p.seen!=0) {
++        batch_base=w[p.pos];
++        token_pos=w[p.rope+min(token0+column,p.batch-1)];
++        seen_rows=w[p.seen+min(token0+column,p.batch-1)];
++    }
++
++    float scale=inversesqrt(float(DIM));
++    float mx[2]={-1.0/0.0,-1.0/0.0}, sum[2]={0.0,0.0};
++    MAT(float,gl_MatrixUseAccumulator) acc[2][8];
++    [[unroll]] for(uint n=0;n<2;n++) [[unroll]] for(uint d=0;d<8;d++) acc[n][d]=MAT(float,gl_MatrixUseAccumulator)(0.0);
++
++    uint padded_batch=(p.batch+15u)&~15u;
++    uint q_head0=p.q+((head_base+2*wave)*padded_batch+token0)*(DIM/2);
++    uint q_head1=p.q+((head_base+2*wave+1)*padded_batch+token0)*(DIM/2);
++
++    uint kr[5], vr[5];
++    fetch_k(begin,kvhead,kr);
++    fetch_v(begin,kvhead,vr);
++    for(uint chunk=begin;chunk<end;chunk+=KEYS) {
++        barrier();
++        stage_k(kr);
++        fetch_k(chunk+KEYS,kvhead,kr);
++        stage_v(vr);
++        fetch_v(chunk+KEYS,kvhead,vr);
++        barrier();
++
++        MAT(float,gl_MatrixUseAccumulator) s[8];
++        [[unroll]] for(uint i=0;i<8;i++) s[i]=MAT(float,gl_MatrixUseAccumulator)(0.0);
++        [[unroll]] for(uint d=0;d<8;d++) {
++            MAT(float16_t,gl_MatrixUseB) q0, q1;
++            coopMatLoad(q0,w,q_head0+8*d,DIM/2,gl_CooperativeMatrixLayoutColumnMajor);
++            coopMatLoad(q1,w,q_head1+8*d,DIM/2,gl_CooperativeMatrixLayoutColumnMajor);
++            [[unroll]] for(uint t=0;t<4;t++) {
++                MAT(float16_t,gl_MatrixUseA) a;
++                coopMatLoad(a,staged,16*t*KEY_STRIDE+8*d,KEY_STRIDE,gl_CooperativeMatrixLayoutRowMajor);
++                s[t]=coopMatMulAdd(a,q0,s[t]);
++                s[4+t]=coopMatMulAdd(a,q1,s[4+t]);
++            }
++        }
++
++        bool whole=chunk+KEYS-1<split_end && p.noncausal==0 && (p.seen==0 ? chunk+KEYS-1<=bottom : chunk+KEYS-1<batch_base);
++        MAT(float16_t,gl_MatrixUseB) pt[8];
++        [[unroll]] for(uint n=0;n<2;n++) {
++            float local=-1.0/0.0;
++            if(whole) {
++                [[unroll]] for(uint t=0;t<4;t++) [[unroll]] for(uint i=0;i<8;i++) {
++                    s[4*n+t][i]*=scale;
++                    local=max(local,s[4*n+t][i]);
++                }
++            } else {
++                [[unroll]] for(uint t=0;t<4;t++) [[unroll]] for(uint i=0;i<8;i++) {
++                    float x=visible(chunk+16*t+2*i+half_row,token_pos) ? s[4*n+t][i]*scale : -1.0/0.0;
++                    s[4*n+t][i]=x;
++                    local=max(local,x);
++                }
++            }
++            float next=max(mx[n],max(local,subgroupShuffleXor(local,16)));
++            float factor=mx[n]==-1.0/0.0 ? 0.0 : exp(mx[n]-next);
++            float total=0, top_score=next==-1.0/0.0 ? 0.0 : next;
++            [[unroll]] for(uint t=0;t<4;t++) [[unroll]] for(uint i=0;i<8;i++) {
++                float f=exp(s[4*n+t][i]-top_score);
++                total+=f;
++                float other=subgroupShuffleXor(f,16);
++                f16vec2 two=unpackFloat2x16(packFloat2x16(f16vec2(half_row==0 ? f : other,half_row==0 ? other : f)));
++                pt[4*n+t][2*i]=two.x;
++                pt[4*n+t][2*i+1]=two.y;
++            }
++            sum[n]=sum[n]*factor+total+subgroupShuffleXor(total,16);
++            mx[n]=next;
++            if(!subgroupAll(factor==1.0)) [[unroll]] for(uint d=0;d<8;d++) acc[n][d]=acc[n][d]*factor;
++        }
++
++        [[unroll]] for(uint t=0;t<4;t++) {
++            [[unroll]] for(uint d=0;d<8;d++) {
++                MAT(float16_t,gl_MatrixUseA) a;
++                coopMatLoad(a,staged,VALUES+16*d*VALUE_STRIDE+8*t,VALUE_STRIDE,gl_CooperativeMatrixLayoutRowMajor);
++                [[unroll]] for(uint n=0;n<2;n++) acc[n][d]=coopMatMulAdd(a,pt[4*n+t],acc[n][d]);
++            }
++        }
++    }
++
++    uint stride=p.heads*p.splits*(DIM+2), row=p.partial+(token0+column-p.first)*stride;
++    float poison=expected ? 0.0 : uintBitsToFloat(0x7fc00000u);
++    [[unroll]] for(uint n=0;n<2;n++) {
++        uint head=head_base+2*wave+n, dst=row+(head*p.splits+split)*(DIM+2);
++        [[unroll]] for(uint d=0;d<8;d++) [[unroll]] for(uint i=0;i<8;i++)
++            values[dst+16*d+2*i+half_row]=acc[n][d][i]+poison;
++        if(half_row==0) {
++            values[dst+DIM]=mx[n]+poison;
++            values[dst+DIM+1]=sum[n]+poison;
++        }
++    }
++}
