@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source portable-env.sh
+source scripts/portable-env.sh
 src=build/engine/shaders
 mkdir -p build/bench
 # Keep all eight scale/min pairs. Only pad the shared activation rows.

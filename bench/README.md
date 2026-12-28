@@ -16,9 +16,9 @@ Terminal-Bench 側の測定に含まれます。
 
 [最新の比較と測定条件](../RESULTS.md) から、変更ごとの結果を確認できます。
 
-- [8件適用後の集計](terminal-bp25-q4-summary.csv)・[課題別](terminal-bp25-q4-tasks.csv) は UD-Q4 標準で CVEC 無・有を各3周測定しました。周回番号のない行が1周目、`r2` と `r3` が2・3周目です。
-- [5件適用後の UD-Q4 集計](terminal-postpr-q4-summary.csv) と [課題別計測値](terminal-postpr-q4-tasks.csv) は、標準と実験版 BFS（`tree0` / `tree1`）に CVEC 無・有（`cvec0` / `cvec1`）を組み合わせた各1周の記録です。
-- [0.4.1 バックポート前の集計](terminal-041-summary.csv) と [課題別計測値](terminal-041-tasks.csv)（各構成 3 周・計 24 ラン）を収録しています。計測は `fix-git`、`log-summary-date-ranges`、`regex-log`、`cancel-async-tasks`、`polyglot-c-py`、`merge-diff-arc-agi-task` の順に行いました。スコアと計測条件は [RESULTS.md](../RESULTS.md) に記載しています。
+- [8件適用後の集計](data/terminal-bp25-q4-summary.csv)・[課題別](data/terminal-bp25-q4-tasks.csv) は UD-Q4 標準で CVEC 無・有を各3周測定しました。周回番号のない行が1周目、`r2` と `r3` が2・3周目です。
+- [5件適用後の UD-Q4 集計](data/terminal-postpr-q4-summary.csv) と [課題別計測値](data/terminal-postpr-q4-tasks.csv) は、標準と実験版 BFS（`tree0` / `tree1`）に CVEC 無・有（`cvec0` / `cvec1`）を組み合わせた各1周の記録です。
+- [0.4.1 バックポート前の集計](data/terminal-041-summary.csv) と [課題別計測値](data/terminal-041-tasks.csv)（各構成 3 周・計 24 ラン）を収録しています。計測は `fix-git`、`log-summary-date-ranges`、`regex-log`、`cancel-async-tasks`、`polyglot-c-py`、`merge-diff-arc-agi-task` の順に行いました。スコアと計測条件は [RESULTS.md](../RESULTS.md) に記載しています。
 
 集計にはローカルの評価ハーネスが出力した `results.json` を渡します。ハーネスの実行には別途、課題データと採点用のコンテナイメージが必要です。
 
@@ -31,5 +31,5 @@ python3 bench/terminal-report.py --output-dir work/terminal-summary path/to/run1
 保存済みの CSV は作成時のバージョンの結果です。旧エンジンの `rows`、`head`、`prefill` は
 Q4_K の共通係数の判定を切り替えました。0.4.1 は重みの格納形式から演算経路を決めるため、
 これらの判定だけを変更するテストを廃止しました。`pad16` も0.4.1では常時有効です。
-旧版の `pad16*.csv` と `rows16*.csv` は `python3 bench/compare-iq4.py ファイル名` で再集計できます。
-実験版 BFS の手順は [測定履歴](../RESULTS-history.md) に、実装と計測スクリプトはコミット `fc4e7da` にあります。
+旧版の `data/pad16*.csv` と `data/rows16*.csv` は `python3 bench/compare-iq4.py ファイル名` で再集計できます。
+実験版 BFS の手順は [測定履歴](../docs/results-history.md) に、実装と計測スクリプトはコミット `fc4e7da` にあります。

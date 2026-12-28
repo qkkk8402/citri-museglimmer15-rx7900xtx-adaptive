@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$project_dir/work"
 fixture=$(mktemp -d "$project_dir/work/test-router.XXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
@@ -30,7 +30,7 @@ export CITRI_CVEC_SCALE=0.75
 cd -- "$caller_dir"
 
 args=(--cvec-mode project --control-vector-scaled 'vectors with spaces/direction.gguf:0.5' --control-vector-layer-range 2 5)
-printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$launcher_dir/router.mjs" "${args[@]}" > "$fixture/expected"
+printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$launcher_dir/server/router.mjs" "${args[@]}" > "$fixture/expected"
 
 check_router() {
     local position=$1
@@ -46,7 +46,7 @@ check_router 'the beginning' --no-models-autoload "${args[@]}"
 check_router 'the end' "${args[@]}" --no-models-autoload
 check_router 'the middle' "${args[@]:0:2}" --no-models-autoload "${args[@]:2}"
 
-printf '%s\0' "$PWD" 'other models' 'other projectors/vision.gguf' 19877 "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$launcher_dir/router.mjs" "${args[@]}" > "$fixture/expected"
+printf '%s\0' "$PWD" 'other models' 'other projectors/vision.gguf' 19877 "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$launcher_dir/server/router.mjs" "${args[@]}" > "$fixture/expected"
 printf '%s\0' fixed cpu 0-1 65536 IQ4_XS > "$fixture/expected.config"
 check_router 'startup options' --quant IQ4_XS --mode fixed --vision cpu --port 19877 --no-models-autoload \
     --weights-dir 'other models' --mmproj 'other projectors/vision.gguf' --cpus 0-1 --context-size 65536 "${args[@]}"
@@ -78,8 +78,8 @@ check_invalid --mode other
 check_invalid --vision other
 check_invalid --weights-dir
 
-cp -- "$project_dir/portable-env.sh" "$launcher_dir/"
-mkdir -p "$launcher_dir"/{sysroot/usr/bin,build/engine/lib,build/optimized} "$caller_dir/other models"
+mkdir -p "$launcher_dir"/{scripts,sysroot/usr/bin,build/engine/lib,build/optimized} "$caller_dir/other models"
+cp -- "$project_dir/scripts/portable-env.sh" "$launcher_dir/scripts/"
 touch "$launcher_dir/sysroot/usr/bin/ruby3.3"
 chmod +x "$launcher_dir/sysroot/usr/bin/ruby3.3"
 target="$caller_dir/other models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
@@ -100,7 +100,7 @@ STUB
 chmod +x "$fixture/bin/taskset"
 printf '%s\0' "$launcher_dir" "$caller_dir/other projectors/vision.gguf" 19877 cpu 65536 \
     -c 0-1 ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib \
-    server.rb "$target" "$draft" "${args[@]}" > "$fixture/expected"
+    server/server.rb "$target" "$draft" "${args[@]}" > "$fixture/expected"
 "$launcher_dir/serve.sh" --mode fixed --vision cpu --port 19877 \
     --weights-dir 'other models' --mmproj 'other projectors/vision.gguf' --cpus 0-1 --context-size 65536 "${args[@]}"
 cmp "$fixture/expected" "$ROUTER_TEST_OUTPUT"

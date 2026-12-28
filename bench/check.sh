@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source portable-env.sh
+source scripts/portable-env.sh
 bash bench/stride.sh
 export CITRI_XTX_SPV="$PWD/build/optimized" OMP_NUM_THREADS=4
 for quant in IQ4_XS Q4_K_XL; do

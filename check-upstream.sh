@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
-source engine-patches.sh
-source portable-env.sh
+source scripts/engine-patches.sh
+source scripts/portable-env.sh
 read -r pinned checksum <engine.lock
 read -r core_pinned core_checksum <core.lock
 revision=${1:-$pinned}

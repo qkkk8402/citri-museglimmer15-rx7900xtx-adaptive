@@ -6,7 +6,7 @@
 |---|---|---|
 | [#13](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/13) | `c49dc232f0261dd82afa98715f2ebbf396950162` | 64行以上の prefill でゲートを並列実行する幅条件（`CITRI_GATE_BESIDE=0` で無効化可） |
 
-[engine-patches.sh](../../engine-patches.sh) の `upstream_prs` 順に fixed と adaptive の共通ソースへ適用します。ファイル名は PR 番号に `.patch` を付けます。IQ4 の192トークン幅などは [iq4-engine.patch](../local/iq4-engine.patch) に分離しています。
+[scripts/engine-patches.sh](../../scripts/engine-patches.sh) の `upstream_prs` 順に fixed と adaptive の共通ソースへ適用します。ファイル名は PR 番号に `.patch` を付けます。IQ4 の192トークン幅などは [iq4-engine.patch](../local/iq4-engine.patch) に分離しています。
 
 以前にバックポートしていた PR #17・#20〜#23・#25（および GPU ゼロ初期化で代替された #24）は上流へ取り込まれたため撤去しました。
 

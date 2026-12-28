@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
-source portable-env.sh
+cd "$(dirname "$0")/.."
+source scripts/portable-env.sh
 cd build/engine
 cmake -S ext/citri/engine/museglimmer15/rx7900xtx -B build/citri-native \
     -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \

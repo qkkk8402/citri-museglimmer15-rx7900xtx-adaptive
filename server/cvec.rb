@@ -58,8 +58,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     end
 
     def self.shader(name)
-      path = File.join(__dir__, 'build/optimized', "#{name}.spv")
-      raise "Missing #{path}. Run bash build-cvec.sh first" unless File.size?(path)
+      path = File.join(File.expand_path('../build/optimized', __dir__), "#{name}.spv")
+      raise "Missing #{path}. Run bash scripts/build-cvec.sh first" unless File.size?(path)
       path
     end
 

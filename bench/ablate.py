@@ -74,7 +74,7 @@ def measure(quant, route, *, trace_dir=None, cvec=False, rows16=False, check=Fal
                 results.append([quant, route, i, t['prompt_n'], round(t['prompt_ms'], 3),
                                 round(t['predicted_ms'], 3), hashlib.sha256(message.encode()).hexdigest()])
             if check:
-                for script in ('smoke.py', 'bench-agent.py'):
+                for script in ('tools/smoke.py', 'tools/bench-agent.py'):
                     subprocess.run(['python3', script], cwd=ROOT, env=dict(env, PORT=str(PORT)), check=True)
         finally:
             if server.poll() is None:

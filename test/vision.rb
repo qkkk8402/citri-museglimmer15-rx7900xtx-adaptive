@@ -2,7 +2,7 @@
 require 'minitest/autorun'
 require 'minitest/mock'
 require 'tmpdir'
-require_relative 'vision'
+require_relative '../server/vision'
 
 class VisionTest < Minitest::Test
   Engine = Citri::Engine::MuseGlimmer15::RX7900XTX

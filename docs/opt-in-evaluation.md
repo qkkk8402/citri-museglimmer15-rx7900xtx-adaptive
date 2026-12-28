@@ -2,15 +2,15 @@
 
 このドキュメントは、リポジトリ内のオプトイン独自機能（主に UD-Q4_K_XL でも動作する実験的設定）について、Citri エンジン 0.4.1（RX 7900 XTX / Mesa 26.2.4 RADV）上で実測評価した結果をまとめたものです。
 
-API 連携（`router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、画像入力の CPU フォールバック、上流 PR バックポート（[patches/upstream/README.md](../patches/upstream/README.md)）、および IQ4_XS 向けの実験経路は別枠として扱います。 ただし、独自実装からバックポートに移行した tail16 は比較のために掲載します。
+API 連携（`server/router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、画像入力の CPU フォールバック、上流 PR バックポート（[patches/upstream/README.md](../patches/upstream/README.md)）、および IQ4_XS 向けの実験経路は別枠として扱います。 ただし、独自実装からバックポートに移行した tail16 は比較のために掲載します。
 
 ## 現行の設定
 
 | 設定・機能 | 主な実装箇所 | 評価 | 状況・方針 |
 |---|---|---|---|
 | `CITRI_AGENT_TAIL16=1`（短 prefill 末尾の 16 行化） | 上流 [#23](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/23) に取り込み済み | **上流で既定有効** | バックポート・独自実装とも撤去済み |
-| `CITRI_XTX_POLL=0`（GPU ブロッキング待機） | [xtx.rb](../xtx.rb) | **省 CPU 用（非高速化）** | 省 CPU 運用向けの切替 |
-| `MODE=fixed` / `CITRI_TREE_LIMIT8=1`（検証幅 8 行上限） | [xtx.rb](../xtx.rb), [serve.sh](../serve.sh) | **検証・互換用** | 比較検証・IQ4 8 行運用向け |
+| `CITRI_XTX_POLL=0`（GPU ブロッキング待機） | [server/xtx.rb](../server/xtx.rb) | **省 CPU 用（非高速化）** | 省 CPU 運用向けの切替 |
+| `MODE=fixed` / `CITRI_TREE_LIMIT8=1`（検証幅 8 行上限） | [server/xtx.rb](../server/xtx.rb), [serve.sh](../serve.sh) | **検証・互換用** | 比較検証・IQ4 8 行運用向け |
 
 ### `CITRI_AGENT_TAIL16=1`（#23 をバックポート）
 
@@ -72,7 +72,7 @@ API 連携（`router.mjs`・`/tokenize` 等）、制御ベクトル（CVEC）、
 
 ### `CITRI_XTX_GROUP_LAYERS=4`（4 層グループ構成）
 
-- [実行スケジュールの比較](../RESULTS-history.md#実行スケジュールの比較) では、4 層から 8 層への変更とドラフト KV 処理の変更を同時に行い、ピーク VRAM が約 1.53 GiB 減り、デコードも高速化しました。層数単独の効果は未分離です。
+- [実行スケジュールの比較](results-history.md#実行スケジュールの比較) では、4 層から 8 層への変更とドラフト KV 処理の変更を同時に行い、ピーク VRAM が約 1.53 GiB 減り、デコードも高速化しました。層数単独の効果は未分離です。
 
 ## 関連するその他の独自要素の整理メモ
 

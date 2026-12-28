@@ -1,4 +1,4 @@
-require_relative 'cvec'
+require_relative '../server/cvec'
 
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   class ControlVectorTest

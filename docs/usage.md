@@ -4,7 +4,7 @@
 
 ## ビルドとテスト
 
-`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン（0.4.2 以降の `main`、`314a07e`）は [engine.lock](../engine.lock)、コア 0.2.2（`6e5afc5`）は [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `fetch.sh` が行い、`compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
+`build.sh` は Ruby 3.3、Shaderc、Vulkan の開発ファイルなどを apt から取得し、リポジトリ内の `sysroot/` に展開します。エンジン（0.4.2 以降の `main`、`314a07e`）は [engine.lock](../engine.lock)、コア 0.2.2（`6e5afc5`）は [core.lock](../core.lock) のコミットと SHA-256 で固定しています。アーカイブの取得と照合は `scripts/fetch.sh` が行い、`scripts/compile.sh` がビルドします。`./build.sh --jobs 4` または `JOBS=4 ./build.sh` で並列度を指定できます。`./build.sh --skip-package-download` は `packages/` 内の .deb を再利用します。ビルド後にディレクトリを移動した場合は新しい作業コピーで再ビルドしてください。
 
 ビルド前でも `./test.sh --router-only` でランチャーの引数処理をテストできます。`./build.sh --help` と `./test.sh --help` で利用可能なオプションを確認できます。
 
@@ -21,7 +21,7 @@ core=$(git ls-remote https://github.com/kazuho/citri HEAD | cut -f1)
 ./check-upstream.sh "${engine:?上流エンジンの取得に失敗しました}" "${core:?上流コアの取得に失敗しました}"
 ```
 
-検査は通常ビルドと同じパッチ処理を使い、ロックファイルや稼働中のビルドの変更なしに実行できます。成功したら上流の差分と取得元を確認し、出力されたコミットと SHA-256 を対応するロックファイルに反映します。サーバーを停止し、`./build.sh` と `./test.sh` を実行します。再起動後に `python3 smoke.py` で確認します。
+検査は通常ビルドと同じパッチ処理を使い、ロックファイルや稼働中のビルドの変更なしに実行できます。成功したら上流の差分と取得元を確認し、出力されたコミットと SHA-256 を対応するロックファイルに反映します。サーバーを停止し、`./build.sh` と `./test.sh` を実行します。再起動後に `python3 tools/smoke.py` で確認します。
 
 ## ツリー検証
 
@@ -66,7 +66,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
   -d '{"model":"muse-glimmer-1.5-30b","temperature":0,"reasoning_effort":"low","max_tokens":512,"messages":[{"role":"user","content":"Pythonで二分探索を実装してください。"}]}'
 ```
 
-サーバーはツール呼び出しを返します。ツールはクライアント側で実行します。模擬ツールによる確認では、起動直後のサーバーに対して `python3 bench-agent.py` を実行します。在庫照会、注文追跡、複数商品の合計について、ツール名、引数、最終回答、所要時間、再利用トークン数を確認します。模擬ツールはローカルの固定データを使います。
+サーバーはツール呼び出しを返します。ツールはクライアント側で実行します。模擬ツールによる確認では、起動直後のサーバーに対して `python3 tools/bench-agent.py` を実行します。在庫照会、注文追跡、複数商品の合計について、ツール名、引数、最終回答、所要時間、再利用トークン数を確認します。模擬ツールはローカルの固定データを使います。
 
 ## pi-comfy-handoff と併用する
 
@@ -95,7 +95,7 @@ Pi の OpenAI 互換 Base URL は同一ホストなら `http://127.0.0.1:8090/ll
 ```bash
 ./serve.sh
 # 別の端末から
-python3 image_request.py photo.jpg "画像に書かれている文字を読み取ってください。"
+python3 tools/image_request.py photo.jpg "画像に書かれている文字を読み取ってください。"
 ```
 
 OpenAI 互換の `/v1/chat/completions` で、ユーザーメッセージの `content` 配列に `text` と `image_url` を指定します。`image_url.url` は PNG/JPEG の Base64 データURLです。HTTP URL やファイルパスは直接渡せません。
@@ -108,7 +108,7 @@ OpenAI 互換の `/v1/chat/completions` で、ユーザーメッセージの `co
 | `VISION=off` | 画像入力を無効にする |
 | `MMPROJ=/path/to/mmproj.gguf` | 自動検索の代わりにファイルを明示する |
 
-`./serve.sh --vision cpu --mmproj /path/to/mmproj.gguf` のように CLI からも指定できます。サーバーのポートを変更した場合は `image_request.py` の `--port` にも指定します。
+`./serve.sh --vision cpu --mmproj /path/to/mmproj.gguf` のように CLI からも指定できます。サーバーのポートを変更した場合は `tools/image_request.py` の `--port` にも指定します。
 
 GPU メモリが不足する場合は `./serve.sh --vision cpu` または `VISION=cpu ./serve.sh` を使用してください。[画像処理の実装と検証](implementation.md#画像処理と-vram)
 

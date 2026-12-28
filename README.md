@@ -42,7 +42,7 @@ IQ4_XS 版を使う場合は次のように指定します。2行目は同じデ
 
 ディレクトリを省略すると、リポジトリ直下の `models/` を使います。`models/` がなければ `/usr/local/share/llm-model/muse-glimmer-1.5/` を探します。起動前に、ほかのプロセスが使っている VRAM を確認してください。
 
-API は `http://127.0.0.1:18653/v1` で待ち受けます。認証はありません。モデル ID は `muse-glimmer-1.5-30b` です。別の端末で `python3 smoke.py` を実行して確認できます。ポートを変更した場合は `python3 smoke.py --port 18654` のように同じ番号を指定します。停止は Ctrl+C です。
+API は `http://127.0.0.1:18653/v1` で待ち受けます。認証はありません。モデル ID は `muse-glimmer-1.5-30b` です。別の端末で `python3 tools/smoke.py` を実行して確認できます。ポートを変更した場合は `python3 tools/smoke.py --port 18654` のように同じ番号を指定します。停止は Ctrl+C です。
 
 ## 設定
 

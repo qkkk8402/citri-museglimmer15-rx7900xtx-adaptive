@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Keep the server gems and both source trees inside this checkout.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 root=$PWD
-source portable-env.sh
+source scripts/portable-env.sh
 mkdir -p build
 cd build
 fetch() {
@@ -16,7 +16,7 @@ fetch() {
         printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
     fi
 }
-source "$root/engine-patches.sh"
+source "$root/scripts/engine-patches.sh"
 read -r revision checksum < "$root/engine.lock"
 archive="engine-$revision.tar.gz"
 fetch "https://codeload.github.com/kazuho/citri-museglimmer15-rx7900xtx/tar.gz/$revision" "$archive" "$checksum"

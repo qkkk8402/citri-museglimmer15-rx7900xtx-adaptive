@@ -27,29 +27,29 @@ if (( router_only && cvec )); then
 fi
 if (( cvec )); then export TEST_CVEC=1; fi
 cd "$(dirname "$0")"
-bash test-router.sh
+bash test/router.sh
 if (( router_only )); then exit 0; fi
 [[ -x sysroot/usr/bin/ruby3.3 && -d build/adaptive/lib ]] ||
     { echo 'Run ./build.sh before running engine tests.' >&2; exit 1; }
-source portable-env.sh
+source scripts/portable-env.sh
 mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp" CITRI_XTX_SPV="$PWD/build/optimized"
 for file in build/optimized/*.spv; do spirv-val --target-env vulkan1.3 "$file"; done
 minitest=("$sysroot"/usr/lib/ruby/gems/3.3.0/gems/minitest-*/lib)
 for mode in engine adaptive; do
-    args=(ruby3.3 --disable-gems -Ibuild/"$mode"/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./xtx)
-    if [[ ${TEST_CVEC:-0} == 1 ]]; then "${args[@]}" test-quant.rb; fi
-    "${args[@]}" -I"${minitest[0]}" test-vision.rb
+    args=(ruby3.3 --disable-gems -Ibuild/"$mode"/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./server/xtx)
+    if [[ ${TEST_CVEC:-0} == 1 ]]; then "${args[@]}" test/quant.rb; fi
+    "${args[@]}" -I"${minitest[0]}" test/vision.rb
     if [[ $mode == adaptive ]]; then
-        "${args[@]}" test-adaptive.rb
-        "${args[@]}" test-tails.rb
-        TARGET_QUANT=IQ4_XS CITRI_IQ4_PREFILL=1 "${args[@]}" test-tails.rb
+        "${args[@]}" test/adaptive.rb
+        "${args[@]}" test/tails.rb
+        TARGET_QUANT=IQ4_XS CITRI_IQ4_PREFILL=1 "${args[@]}" test/tails.rb
         if [[ ${TEST_CVEC:-0} == 1 ]]; then
-            CITRI_IQ4_ROWS16=1 "${args[@]}" test-rows16.rb
-            CITRI_GATE_BESIDE=1 CITRI_IQ4_PREFILL=1 "${args[@]}" test-prefill.rb
-            CITRI_GATE_BESIDE=0 CITRI_IQ4_PREFILL=1 "${args[@]}" test-prefill.rb
-            CITRI_IQ4_ROWS16=1 "${args[@]}" test-quant.rb
-            "${args[@]}" test-cvec.rb
+            CITRI_IQ4_ROWS16=1 "${args[@]}" test/rows16.rb
+            CITRI_GATE_BESIDE=1 CITRI_IQ4_PREFILL=1 "${args[@]}" test/prefill.rb
+            CITRI_GATE_BESIDE=0 CITRI_IQ4_PREFILL=1 "${args[@]}" test/prefill.rb
+            CITRI_IQ4_ROWS16=1 "${args[@]}" test/quant.rb
+            "${args[@]}" test/cvec.rb
         fi
     fi
 done

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 root=$PWD
-source engine-patches.sh
-source portable-env.sh
+source scripts/engine-patches.sh
+source scripts/portable-env.sh
 mkdir -p build/optimized work/tmp work/cvec
 export TMPDIR="$PWD/work/tmp"
 src=build/engine/shaders

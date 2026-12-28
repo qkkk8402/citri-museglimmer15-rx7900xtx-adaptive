@@ -19,7 +19,7 @@ patch_engine() {
 
 prepare_cvec_shaders() {
     grep -q 'switch(OPCODE) {' "$1/decode.comp" || { echo 'Missing project.glsl insertion point' >&2; return 1; }
-    sed "/switch(OPCODE) {/r $root/project.glsl" "$1/decode.comp" > "$2/project.comp"
+    sed "/switch(OPCODE) {/r $root/patches/local/project.glsl" "$1/decode.comp" > "$2/project.comp"
     cp "$1/muse_norm_scalar.comp" "$2/norm_scalar.comp"
     apply_patch_file "$2" local/cvec-norm
 }

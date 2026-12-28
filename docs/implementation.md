@@ -29,10 +29,10 @@ Citri は有効化の際に指定した層に次の投影を適用します。[�
 投影は `muse_norm_scalar` の融合カーネル内で branch 加算と次の attention norm の量子化の間に実行します。この経路では層ごとの追加ディスパッチが不要です。CLI と環境変数は同じ融合カーネルを使います。適用対象は推論中のターゲットモデルの層出力に限ります。
 
 - [cvec-norm.patch](../patches/local/cvec-norm.patch) は `muse_norm_scalar` に control vector 用パラメータと
-  workgroup 内の dot product・残差更新を追加します。[build-cvec.sh](../build-cvec.sh) が
+  workgroup 内の dot product・残差更新を追加します。[scripts/build-cvec.sh](../scripts/build-cvec.sh) が
   `build/optimized/muse_norm_scalar_project.spv` と、融合が無効な場合のフォールバック用
-  `project.spv` / `project_prompt.spv` を生成します。`optimize.sh` からも実行されます。
-- [cvec.rb](../cvec.rb) は stock の FFN branch 繰り越しと 4 演算融合を維持したまま、層 `L` の
+  `project.spv` / `project_prompt.spv` を生成します。`scripts/optimize.sh` からも実行されます。
+- [server/cvec.rb](../server/cvec.rb) は stock の FFN branch 繰り越しと 4 演算融合を維持したまま、層 `L` の
   ベクトルを次の層 `L+1` の attn norm 融合 unit に渡します。group 末尾の層
   （通常の8層構成では 7, 15, …, 47, 51）は `add_normalized` の融合 unit 内で投影します。
 - 制御ベクトルの arena 予約は 4 words（16 バイト）単位に切り上げ、後続の weight・

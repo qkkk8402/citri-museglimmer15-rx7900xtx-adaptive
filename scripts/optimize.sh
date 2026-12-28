@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 root=$PWD
-source engine-patches.sh
-source portable-env.sh
+source scripts/engine-patches.sh
+source scripts/portable-env.sh
 mkdir -p build/adaptive build/optimized
 cp -a build/engine/lib build/adaptive/
 ln -sfn ../engine/build build/adaptive/build
@@ -17,7 +17,7 @@ for suffix in '' _swiglu; do
         ${suffix:+-DSWIGLU} "$src/muse_verify_rows.comp" -o "$file"
     spirv-val --target-env vulkan1.3 "$file"
 done
-bash build-cvec.sh
+bash scripts/build-cvec.sh
 
 prepare_iq4_prefill "$src" build
 for tokens in 128 192; do

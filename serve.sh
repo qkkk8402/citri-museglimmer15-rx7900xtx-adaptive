@@ -105,7 +105,7 @@ for setting in CITRI_BACKPORTS CITRI_GATE_BESIDE; do
 done
 if (( router )); then
     command -v node >/dev/null || { echo 'The router requires Node.js 22.19 or later.' >&2; exit 1; }
-    exec node "$(dirname "$0")/router.mjs" "${backend_args[@]}"
+    exec node "$(dirname "$0")/server/router.mjs" "${backend_args[@]}"
 fi
 cd "$(dirname "$0")"
 weights="${WEIGHTS_DIR:-$PWD/models}"
@@ -121,7 +121,7 @@ for file in "$target" "$draft"; do
         { echo "Missing or unreadable model: $file. Set --weights-dir or WEIGHTS_DIR." >&2; exit 1; }
 done
 [[ -x sysroot/usr/bin/ruby3.3 && -d "$engine" ]] || { echo 'Run ./build.sh first.' >&2; exit 1; }
-source portable-env.sh
+source scripts/portable-env.sh
 export PORT=${PORT:-18653}
 export CITRI_XTX_SPV="$PWD/build/optimized"
 export CITRI_MUSE_VERIFY_ROWS=${CITRI_MUSE_VERIFY_ROWS:-1} OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
@@ -143,4 +143,4 @@ if [[ $TARGET_QUANT == IQ4_XS && ${MODE:-adaptive} == adaptive && ${CITRI_IQ4_RO
 fi
 mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp"
-exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server.rb "$target" "$draft" "${backend_args[@]}"
+exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server/server.rb "$target" "$draft" "${backend_args[@]}"
