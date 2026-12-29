@@ -1,0 +1,313 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_EXT_control_flow_attributes : require
+// Binary16 arithmetic rounds to nearest even and keeps subnormals, matching half_round.
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4467], 4462, 16);
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 16);
+// Prefill projection of general Q4_K / Q5_K / Q6_K weights stored as 16-row
+// strips (citri_k_strips) on sub-block INT8 matrix instructions.
+//
+// 4-wave CU-friendly workgroup (64x64 normal, 128x64 SWIGLU). Activations are
+// double-buffered into ~10 KiB LDS; weight blocks prefetch one block ahead
+// directly from L1/L2 cache (shared across all token tiles for the same rows),
+// activation B tiles load once per sub-block and are reused across both row
+// tiles (r=0,1), and sub-block factors shuffle as packed FP16 pairs hoisted
+// outside the token-tile loop.
+layout(binding=0,std430) buffer Arena { uint w[]; };
+layout(push_constant) uniform Params { uint x,qx,outvec,cols,a,b,residual,inv,tables,rows,stats,stats_stride; } p;
+layout(constant_id=0) const uint format=45;
+#include "private_words.glsl"
+layout(binding=0,std430) restrict readonly buffer Quads { uvec4 weight_quads[]; };
+#define MAT(T,U) coopmat<T,gl_ScopeSubgroup,16,16,U>
+#define ROWS 128
+#define TOKENS 64
+#define THREADS 128
+#define RG (ROWS/32)
+#define TG ((THREADS/32)/RG)
+#define ACC_C (TOKENS/(16*TG))
+#define AB (TOKENS*(STAGE/32)/THREADS)
+layout(local_size_x=THREADS) in;
+#define STAGE 128
+#define STRIDE (STAGE/16+1)
+const uint G_Q4=12, G_Q5=13, G_Q6=14;
+
+shared uvec4 activations[TOKENS*STRIDE];
+shared int block_sums[TOKENS*4];
+shared int32_t layout_probe[256];
+#ifdef SWIGLU
+#define OUT_ROWS (ROWS/2)
+shared vec2 partial_stats[RG][TOKENS];
+#else
+#define OUT_ROWS ROWS
+#endif
+
+uint weight_row(uint row0,uint r,out uint base) {
+#ifdef SWIGLU
+    base=(r%32u)<16u ? p.a : p.b;
+    return row0/2u+(r/32u)*16u+(r%16u);
+#else
+    base=p.a;
+    return row0+r;
+#endif
+}
+
+uvec2 pack_k45_half_sn(uvec4 meta, uint h) {
+    if(h==0u) return uvec2(meta.y & 0x3f3f3f3fu, meta.z & 0x3f3f3f3fu);
+    return uvec2((meta.w & 0x0f0f0f0fu) | ((meta.y & 0xc0c0c0c0u) >> 2),
+                 ((meta.w >> 4) & 0x0f0f0f0fu) | ((meta.z & 0xc0c0c0c0u) >> 2));
+}
+
+MAT(int8_t,gl_MatrixUseA) make_a(uint p0, uint p1, uint p2, uint p3) {
+    MAT(int8_t,gl_MatrixUseA) wa;
+    uint part[4]=uint[4](p0,p1,p2,p3);
+    [[unroll]] for(uint e=0;e<4;e++) {
+        i8vec4 v=unpack8(int(part[e]));
+        wa[4u*e]=v.x; wa[4u*e+1u]=v.y; wa[4u*e+2u]=v.z; wa[4u*e+3u]=v.w;
+    }
+    return wa;
+}
+
+struct ActStage {
+    uvec4 x[AB][2];
+    int xsum[AB];
+};
+
+uint x_at[AB];
+
+void fetch_act(uint s, out ActStage d) {
+    const uint fmt=format&31u;
+    [[unroll]] for(uint r=0;r<AB;r++) {
+        uint at=x_at[r]+40u*s;
+        d.x[r][0]=uvec4(w[at],w[at+1],w[at+2],w[at+3]);
+        d.x[r][1]=uvec4(w[at+4],w[at+5],w[at+6],w[at+7]);
+        if(fmt!=G_Q6) d.xsum[r]=int(w[at+8]);
+    }
+}
+
+void store_act(ActStage d) {
+    const uint fmt=format&31u;
+    uint tid=gl_LocalInvocationIndex, part=tid&3u;
+    [[unroll]] for(uint r=0;r<AB;r++) {
+        uint token=(tid>>2)+(THREADS/4)*r;
+        uint at=token*STRIDE+2u*part;
+        activations[at]=d.x[r][0];
+        activations[at+1]=d.x[r][1];
+        if(fmt!=G_Q6) block_sums[token*4u+part]=d.xsum[r];
+    }
+}
+
+void load_tokens(out MAT(int8_t,gl_MatrixUseB) m, uint token, uint ks) {
+    coopMatLoad(m,activations,token*STRIDE+ks,STRIDE,gl_CooperativeMatrixLayoutColumnMajor);
+}
+
+void main() {
+    uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID, tid=gl_LocalInvocationIndex;
+    const uint fmt=format&31u;
+    const uint group_words=(fmt==G_Q6) ? 840u : ((fmt==G_Q5) ? 704u : 576u);
+    uint token_tiles=gl_NumWorkGroups.y;
+    uint linear=gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
+    uint row0=(linear/token_tiles)*ROWS, token0=(linear%token_tiles)*TOKENS;
+    uint wave_row=(wave/TG)*32u, wave_token=(wave%TG)*(TOKENS/TG);
+    uint blocks=p.cols/32u, groups=blocks/8u, stages=p.cols/STAGE;
+
+    for(uint i=tid;i<256u;i+=THREADS) layout_probe[i]=int32_t(i);
+    barrier();
+    bool expected;
+    {
+        MAT(int32_t,gl_MatrixUseAccumulator) index;
+        coopMatLoad(index,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
+        bool ok=index.length()==8;
+        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2u*i+lane/16u)*16u+lane%16u;
+        expected=subgroupAll(ok);
+    }
+
+    MAT(float,gl_MatrixUseAccumulator) acc[2][ACC_C];
+    [[unroll]] for(uint r=0;r<2;r++) [[unroll]] for(uint c=0;c<ACC_C;c++) acc[r][c]=MAT(float,gl_MatrixUseAccumulator)(0.0);
+    uint own_strip[2], own_srow[2];
+    {
+        uint part=tid&3u;
+        [[unroll]] for(uint r=0;r<2;r++) {
+            uint base, wr=weight_row(row0,wave_row+16u*r+(lane&15u),base);
+            own_strip[r]=base+(wr>>4)*(groups*group_words);
+            own_srow[r]=wr&15u;
+        }
+        [[unroll]] for(uint r=0;r<AB;r++)
+            x_at[r]=p.qx+((token0+(tid>>2)+(THREADS/4)*r)*blocks+part)*10u+1u;
+    }
+
+    ActStage even, odd;
+    fetch_act(0u,even);
+    uint lane_hi=lane>>4, lane_lo=lane&15u;
+
+    for(uint g=0;g<stages/2u;g++) {
+        uint gb[2], gq[2];
+        uvec4 gmeta[2];
+        f16vec2 dm45[2];
+        float16_t gd6[2];
+        [[unroll]] for(uint r=0;r<2;r++) {
+            gb[r]=own_strip[r]+g*group_words;
+            gq[r]=gb[r]>>2;
+            if(fmt==G_Q5) {
+                gmeta[r]=weight_quads[gq[r]+160u+own_srow[r]];
+                dm45[r]=unpackFloat2x16(gmeta[r].x);
+            } else if(fmt==G_Q4) {
+                gmeta[r]=weight_quads[gq[r]+128u+own_srow[r]];
+                dm45[r]=unpackFloat2x16(gmeta[r].x);
+            } else if(fmt==G_Q6) {
+                gmeta[r]=weight_quads[gq[r]+192u+own_srow[r]];
+                gd6[r]=unpackFloat2x16(private_words[gb[r]+832u+(own_srow[r]>>1)])[own_srow[r]&1u];
+            }
+        }
+        [[unroll]] for(uint h=0;h<2;h++) {
+            uint s=2u*g+h;
+            barrier();
+            if(h==0u) store_act(even); else store_act(odd);
+            barrier();
+            if(h==0u) fetch_act(min(s+1u,stages-1u),odd); else fetch_act(min(s+1u,stages-1u),even);
+
+            if(fmt==G_Q4 || fmt==G_Q5) {
+                const bool five=(fmt==G_Q5);
+                uvec4 qh[2];
+                uvec2 sn[2];
+                uvec4 q_cur[2];
+                [[unroll]] for(uint r=0;r<2;r++) {
+                    if(five) qh[r]=weight_quads[gq[r]+128u+16u*h+own_srow[r]];
+                    sn[r]=pack_k45_half_sn(gmeta[r],h);
+                    q_cur[r]=weight_quads[gq[r]+(4u*h)*16u+own_srow[r]];
+                }
+                [[unroll]] for(uint bi=0;bi<4;bi++) {
+                    uvec4 q_use[2]=q_cur;
+                    if(bi<3u) {
+                        [[unroll]] for(uint r=0;r<2;r++) q_cur[r]=weight_quads[gq[r]+(4u*h+bi+1u)*16u+own_srow[r]];
+                    }
+                    MAT(int8_t,gl_MatrixUseB) xb0[ACC_C], xb1[ACC_C];
+                    float bsum[ACC_C];
+                    [[unroll]] for(uint c=0;c<ACC_C;c++) {
+                        load_tokens(xb0[c],wave_token+16u*c,2u*bi);
+                        load_tokens(xb1[c],wave_token+16u*c,2u*bi+1u);
+                        bsum[c]=float(block_sums[(wave_token+16u*c+lane_lo)*4u+bi]);
+                    }
+                    [[unroll]] for(uint r=0;r<2;r++) {
+                        uvec4 q=q_use[r];
+                        uvec4 lo=q&0x0f0f0f0fu, hi=(q>>4)&0x0f0f0f0fu;
+                        if(five) {
+                            uint hw=qh[r][bi];
+                            lo[0]|=(hw<<4)&0x10101010u; hi[0]|=(hw<<3)&0x10101010u;
+                            lo[1]|=(hw<<2)&0x10101010u; hi[1]|=(hw<<1)&0x10101010u;
+                            lo[2]|=hw&0x10101010u;      hi[2]|=(hw>>1)&0x10101010u;
+                            lo[3]|=(hw>>2)&0x10101010u; hi[3]|=(hw>>3)&0x10101010u;
+                        }
+                        MAT(int8_t,gl_MatrixUseA) wa0=make_a(lo[0],hi[0],lo[1],hi[1]);
+                        MAT(int8_t,gl_MatrixUseA) wa1=make_a(lo[2],hi[2],lo[3],hi[3]);
+                        uint sb=(sn[r].x>>(8u*bi))&255u, nb=(sn[r].y>>(8u*bi))&255u;
+                        uint f_own=packFloat2x16(dm45[r]*f16vec2(float16_t(sb),-float16_t(nb)));
+                        vec2 fi[8];
+                        [[unroll]] for(uint i=0;i<8;i++) fi[i]=unpackHalf2x16(subgroupShuffle(f_own,2u*i+lane_hi));
+                        [[unroll]] for(uint c=0;c<ACC_C;c++) {
+                            MAT(int32_t,gl_MatrixUseAccumulator) sums=coopMatMulAdd(wa0,xb0[c],MAT(int32_t,gl_MatrixUseAccumulator)(0));
+                            sums=coopMatMulAdd(wa1,xb1[c],sums);
+                            [[unroll]] for(uint i=0;i<8;i++)
+                                acc[r][c][i]=fma(fi[i].x,float(sums[i]),fma(fi[i].y,bsum[c],acc[r][c][i]));
+                        }
+                    }
+                }
+            } else if(fmt==G_Q6) {
+                [[unroll]] for(uint pair_in_h=0;pair_in_h<2;pair_in_h++) {
+                    uint pr=2u*h+pair_in_h;
+                    uvec4 qhp[2];
+                    uvec4 q_cur[2];
+                    [[unroll]] for(uint r=0;r<2;r++) {
+                        qhp[r]=weight_quads[gq[r]+128u+16u*pr+own_srow[r]];
+                        q_cur[r]=weight_quads[gq[r]+(2u*pr)*16u+own_srow[r]];
+                    }
+                    [[unroll]] for(uint sub=0;sub<2;sub++) {
+                        uint bi=2u*pair_in_h+sub;
+                        uvec4 q_use[2]=q_cur;
+                        if(sub==0u) {
+                            [[unroll]] for(uint r=0;r<2;r++) q_cur[r]=weight_quads[gq[r]+(2u*pr+1u)*16u+own_srow[r]];
+                        }
+                        MAT(int8_t,gl_MatrixUseB) xb0[ACC_C], xb1[ACC_C];
+                        [[unroll]] for(uint c=0;c<ACC_C;c++) {
+                            load_tokens(xb0[c],wave_token+16u*c,2u*bi);
+                            load_tokens(xb1[c],wave_token+16u*c,2u*bi+1u);
+                        }
+                        int sh=int(16u*sub);
+                        [[unroll]] for(uint r=0;r<2;r++) {
+                            uvec4 q=q_use[r];
+                            uint hlo=qhp[r][2u*sub], hhi=qhp[r][2u*sub+1u];
+                            uvec4 lo, hi;
+                            [[unroll]] for(uint j=0;j<4;j++) {
+                                uint l0=(q[j]&0x0f0f0f0fu)|(((hlo>>(2u*j))&0x03030303u)<<4);
+                                uint h0=((q[j]>>4)&0x0f0f0f0fu)|(((hhi>>(2u*j))&0x03030303u)<<4);
+                                lo[j]=(((l0|0x80808080u)-0x20202020u)^0x80808080u);
+                                hi[j]=(((h0|0x80808080u)-0x20202020u)^0x80808080u);
+                            }
+                            MAT(int8_t,gl_MatrixUseA) wa0=make_a(lo[0],hi[0],lo[1],hi[1]);
+                            MAT(int8_t,gl_MatrixUseA) wa1=make_a(lo[2],hi[2],lo[3],hi[3]);
+                            int sc0=bitfieldExtract(int(gmeta[r][pr]),sh,8);
+                            int sc1=bitfieldExtract(int(gmeta[r][pr]),sh+8,8);
+                            uint f_own=packFloat2x16(f16vec2(gd6[r])*f16vec2(float16_t(sc0),float16_t(sc1)));
+                            vec2 fi[8];
+                            [[unroll]] for(uint i=0;i<8;i++) fi[i]=unpackHalf2x16(subgroupShuffle(f_own,2u*i+lane_hi));
+                            [[unroll]] for(uint c=0;c<ACC_C;c++) {
+                                MAT(int32_t,gl_MatrixUseAccumulator) s0=coopMatMulAdd(wa0,xb0[c],MAT(int32_t,gl_MatrixUseAccumulator)(0));
+                                MAT(int32_t,gl_MatrixUseAccumulator) s1=coopMatMulAdd(wa1,xb1[c],MAT(int32_t,gl_MatrixUseAccumulator)(0));
+                                [[unroll]] for(uint i=0;i<8;i++)
+                                    acc[r][c][i]=fma(fi[i].x,float(s0[i]),fma(fi[i].y,float(s1[i]),acc[r][c][i]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    float poison=expected ? 0.0 : uintBitsToFloat(0x7fc00000u);
+#ifdef SWIGLU
+    uint out0=row0/2u+(wave/TG)*16u;
+    [[unroll]] for(uint c=0;c<ACC_C;c++) {
+        uint column=wave_token+16u*c+lane_lo, t=token0+column;
+        float xs=uintBitsToFloat(w[p.qx+t*blocks*10u]);
+        float ss=0, peak=0;
+        [[unroll]] for(uint i=0;i<8;i++) {
+            float gate=acc[0][c][i]*xs, up=acc[1][c][i]*xs;
+            float h=gate/(1.0+exp(-gate))*up+poison;
+            w[p.outvec+t*p.rows+out0+2u*i+lane_hi]=floatBitsToUint(h);
+            ss+=h*h;
+            peak=max(peak,abs(h));
+        }
+        ss+=subgroupShuffleXor(ss,16);
+        peak=max(peak,subgroupShuffleXor(peak,16));
+        if(lane<16u) partial_stats[wave/TG][column]=vec2(ss,peak);
+    }
+    barrier();
+    {
+        uint block=tid/TOKENS, column=tid%TOKENS;
+        if(block<RG/2u) {
+            vec2 x=partial_stats[2u*block][column], y=partial_stats[2u*block+1u][column];
+            uint at=p.stats+(token0+column)*p.stats_stride+2u*(row0/64u+block);
+            w[at]=floatBitsToUint(x.x+y.x);
+            w[at+1]=floatBitsToUint(max(x.y,y.y));
+        }
+    }
+#else
+    [[unroll]] for(uint c=0;c<ACC_C;c++) {
+        uint t=token0+wave_token+16u*c+lane_lo;
+        float xs=uintBitsToFloat(w[p.qx+t*blocks*10u]);
+        [[unroll]] for(uint r=0;r<2;r++) [[unroll]] for(uint i=0;i<8;i++) {
+            uint row=row0+wave_row+16u*r+2u*i+lane_hi;
+            float v=acc[r][c][i]*xs+poison;
+            if(p.residual!=0) v+=uintBitsToFloat(w[p.residual+t*p.rows+row]);
+            w[p.outvec+t*p.rows+row]=floatBitsToUint(v);
+        }
+    }
+#endif
+}

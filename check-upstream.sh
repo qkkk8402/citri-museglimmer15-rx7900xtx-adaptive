@@ -131,6 +131,8 @@ done
 
 patch_engine "$tmp/engine"
 prepare_cvec_shaders "$tmp/engine/shaders" "$tmp"
+[[ -f "$tmp/engine/shaders/private_words.glsl" && -f "$tmp/engine/ext/citri/engine/museglimmer15/rx7900xtx/relax-shared-memory.rb" ]] ||
+    { echo 'Missing shader helpers required by k_strips/build.sh.' >&2; exit 1; }
 echo 'Patch and version checks passed. Candidate locks'
 cat "$tmp/pins"
 

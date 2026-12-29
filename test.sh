@@ -41,6 +41,7 @@ ruby3.3 --disable-gems -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" test/eng
 "${args[@]}" -I"${minitest[0]}" test/vision.rb
 "${args[@]}" test/adaptive.rb
 "${args[@]}" test/tails.rb
+"${args[@]}" k_strips/test.rb
 if [[ ${TEST_CVEC:-0} == 1 ]]; then
     "${args[@]}" test/quant.rb
     "${args[@]}" test/prefill.rb

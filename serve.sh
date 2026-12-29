@@ -15,7 +15,7 @@ Usage: ./serve.sh [OPTIONS]
 Start a local Muse Glimmer 1.5 API server.
 
   --weights-dir DIR      Directory containing the target and draft GGUFs (WEIGHTS_DIR)
-  --quant QUANT         Q4_K_XL (default) or IQ4_XS (TARGET_QUANT)
+  --quant QUANT         Q4_K_XL (default), Q5_K_M, or IQ4_XS (TARGET_QUANT)
   --mode adaptive|fixed  DFlash mode (MODE, default adaptive)
   --port PORT           Loopback port 1024–65535 (PORT, default 18653)
   --cpus LIST           CPU affinity for taskset (CPUS, default 2-5)
@@ -141,8 +141,8 @@ done
 
 export TARGET_QUANT=${TARGET_QUANT:-Q4_K_XL}
 case "$TARGET_QUANT" in
-    Q4_K_XL|IQ4_XS) ;;
-    *) argument_error '--quant must be Q4_K_XL or IQ4_XS' ;;
+    Q4_K_XL|Q5_K_M|IQ4_XS) ;;
+    *) argument_error '--quant must be Q4_K_XL, Q5_K_M, or IQ4_XS' ;;
 esac
 case "${MODE:-adaptive}" in
     adaptive|fixed) engine=build/engine/lib ;;

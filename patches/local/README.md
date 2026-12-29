@@ -8,6 +8,8 @@
 | 共通 | [portable-shaderc.patch](portable-shaderc.patch) | 常時適用 | ローカルの shaderc を使ったビルド |
 | CVEC シェーダー | [cvec-norm.patch](cvec-norm.patch), [project.glsl](project.glsl) | 常時ビルド | 制御ベクトルの適用（`CITRI_CVEC` 指定時に使用） |
 
+なお、非 recode K-quant（`UD-Q5_K_M` 等）向けの 16 行ストリップ配置・専用シェーダーおよび Ruby 拡張は、上流エンジンへのパッチ衝突を避けるため独立ディレクトリ [k_strips/](../../k_strips/) にまとめて外出ししています（`CITRI_K_STRIPS=0` で無効化可）。
+
 ## オプトイン高速化パッチの使い方と管理
 
 オプトインの独自パッチは、出力再現性を維持するため**いずれも既定ではオフ**です。`scripts/engine-patches.sh` の `local_opt_patches` から、ビルド時に適用するパッチ、`./serve.sh --help` の一覧、API応答の `engine_options.opt_in` を生成します。追加・削除時はパッチファイルとこの一覧を更新します。

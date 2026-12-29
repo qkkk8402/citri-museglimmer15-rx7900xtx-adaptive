@@ -7,7 +7,10 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   kernels = graph.instance_variable_get(:@prompt_kernels).invert
   schedules = [graph.instance_variable_get(:@prompt_dispatches),
                graph.instance_variable_get(:@part_schedules).fetch(MuseDrafter::REST_MODE).last]
-  head = quant == 'IQ4_XS' ? 'muse_verify_rows8' : 'muse_rows8'
+  head = if quant == 'Q4_K_XL' then 'muse_rows8'
+         elsif ENV['CITRI_K_STRIPS'] == '0' then 'muse_verify_rows8'
+         else 'muse_k_rows8'
+         end
   widths = schedules.flat_map do |ops|
     ops.filter_map do |id, data, *_|
       params = data.unpack('L16')

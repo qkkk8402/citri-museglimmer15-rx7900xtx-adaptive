@@ -1,0 +1,212 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_spirv_intrinsics : require
+// Binary16 arithmetic rounds to nearest even and keeps subnormals, matching half_round.
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4467], 4462, 16);
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 16);
+// Projection of up to TOKENS token rows (1: decode; 2, 4, 8: verification)
+// by general Q4_K / Q5_K / Q6_K weights stored as 16-row strips (citri_k_strips),
+// and int8 activations with one scale per token.
+//
+// Same workgroup structure as muse_rows.comp: 32 rows per workgroup, lane l
+// owns row l so lanes 0..15 read consecutive uvec4 words and activations are
+// uniform across all lanes (scalar loads). No shared-memory staging and no
+// barriers inside the K loop.
+#ifndef TOKENS
+#define TOKENS 8
+#endif
+#ifndef KSPLIT
+#if TOKENS == 1
+#define KSPLIT 16
+#else
+#define KSPLIT 8
+#endif
+#endif
+layout(local_size_x=32*KSPLIT) in;
+layout(constant_id=0) const uint format=45;
+layout(constant_id=1) const uint packed=0;
+layout(binding=0,std430) buffer Arena { uint w[]; };
+layout(binding=0,std430) restrict readonly buffer Words { uint words[]; };
+layout(binding=0,std430) restrict readonly buffer Quads { uvec4 quads[]; };
+layout(push_constant) uniform Params { uint x,qx,outvec,cols,a,b,residual,inv,tables,rows,stats,stats_stride,tokens; } p;
+#ifdef SWIGLU
+#define MATS 2
+#else
+#define MATS 1
+#endif
+#if TOKENS == 1
+#define PACKED false
+#define ROWS_USED 1
+#else
+#define PACKED (packed!=0)
+#define ROWS_USED p.tokens
+#endif
+const uint G_Q4=12, G_Q5=13, G_Q6=14;
+
+shared float part[KSPLIT*32*MATS*TOKENS];
+
+vec2 decode_k45_factors(uvec4 meta, uint b) {
+    uint sh=8u*(b&3u);
+    uint s=((b<4u ? meta.y : meta.z)>>sh)&255u;
+    uint n=((b<4u ? meta.z : meta.w)>>sh)&255u;
+    if(b<4u) { s&=63u; n&=63u; }
+    else {
+        uint extra=n;
+        n=(extra>>4)|((s>>6)<<4);
+        s=(extra&15u)|((((meta.y>>sh)&255u)>>6)<<4);
+    }
+    return vec2(unpackFloat2x16(meta.x)*f16vec2(float16_t(s),-float16_t(n)));
+}
+
+void main() {
+    uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID, blocks=p.cols/32u, groups=blocks/8u;
+    uint row=gl_WorkGroupID.x*32u+lane, strip_idx=row>>4, strip_row=row&15u;
+    const uint fmt=format&31u;
+    const uint group_words=(fmt==G_Q6) ? 840u : ((fmt==G_Q5) ? 704u : 576u);
+    uint strip_off=strip_idx*(groups*group_words);
+    uint at[MATS];
+    at[0]=p.a+strip_off;
+#ifdef SWIGLU
+    at[1]=p.b+strip_off;
+#endif
+    float acc[MATS][TOKENS];
+    [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint t=0;t<TOKENS;t++) acc[m][t]=0.0;
+
+    if(fmt==G_Q4 || fmt==G_Q5) {
+        const bool five=(fmt==G_Q5);
+        const uint meta_quad=five ? 160u : 128u;
+        for(uint g=wave;g<groups;g+=KSPLIT) {
+            uint gq[MATS];
+            uvec4 meta[MATS];
+            [[unroll]] for(uint m=0;m<MATS;m++) {
+                gq[m]=(at[m]+g*group_words)>>2;
+                meta[m]=quads[gq[m]+meta_quad+strip_row];
+            }
+            uint group_at=p.qx+g*72u*TOKENS;
+            [[unroll]] for(uint h=0;h<2;h++) {
+                uvec4 qh[MATS];
+                [[unroll]] for(uint m=0;m<MATS;m++)
+                    if(five) qh[m]=quads[gq[m]+128u+16u*h+strip_row];
+                [[unroll]] for(uint i=0;i<4;i++) {
+                    uint b=4u*h+i;
+                    uvec4 low[MATS], high[MATS];
+                    vec2 f[MATS];
+                    [[unroll]] for(uint m=0;m<MATS;m++) {
+                        uvec4 q=quads[gq[m]+b*16u+strip_row];
+                        low[m]=q&0x0f0f0f0fu;
+                        high[m]=(q>>4)&0x0f0f0f0fu;
+                        if(five) {
+                            uint hw=qh[m][i];
+                            low[m][0]|=(hw<<4)&0x10101010u; high[m][0]|=(hw<<3)&0x10101010u;
+                            low[m][1]|=(hw<<2)&0x10101010u; high[m][1]|=(hw<<1)&0x10101010u;
+                            low[m][2]|=hw&0x10101010u;      high[m][2]|=(hw>>1)&0x10101010u;
+                            low[m][3]|=(hw>>2)&0x10101010u; high[m][3]|=(hw>>3)&0x10101010u;
+                        }
+                        f[m]=decode_k45_factors(meta[m],b);
+                    }
+                    [[unroll]] for(uint t=0;t<TOKENS;t++) {
+                        int x[8];
+                        uint blk=p.qx+(t*blocks+8u*g+b)*10u;
+                        [[unroll]] for(uint j=0;j<8;j++)
+                            x[j]=int(words[PACKED ? group_at+(8u*b+4u*(j>>2))*TOKENS+4u*t+(j&3u) : blk+1u+j]);
+                        float bsum=float(int(words[PACKED ? group_at+64u*TOKENS+8u*t+b : blk+9u]));
+                        [[unroll]] for(uint m=0;m<MATS;m++) {
+                            int s=0;
+                            [[unroll]] for(uint j=0;j<4;j++) {
+                                s=dotPacked4x8AccSatEXT(int(low[m][j]),x[2u*j],s);
+                                s=dotPacked4x8AccSatEXT(int(high[m][j]),x[2u*j+1u],s);
+                            }
+                            acc[m][t]=fma(f[m].x,float(s),fma(f[m].y,bsum,acc[m][t]));
+                        }
+                    }
+                }
+            }
+        }
+    } else if(fmt==G_Q6) {
+        for(uint g=wave;g<groups;g+=KSPLIT) {
+            uint gb[MATS], gq[MATS];
+            uvec4 sc[MATS];
+            float16_t dm[MATS];
+            [[unroll]] for(uint m=0;m<MATS;m++) {
+                gb[m]=at[m]+g*group_words;
+                gq[m]=gb[m]>>2;
+                sc[m]=quads[gq[m]+192u+strip_row];
+                dm[m]=unpackFloat2x16(words[gb[m]+832u+(strip_row>>1)])[strip_row&1u];
+            }
+            uint group_at=p.qx+g*72u*TOKENS;
+            [[unroll]] for(uint pair=0;pair<4;pair++) {
+                uvec4 qh[MATS];
+                [[unroll]] for(uint m=0;m<MATS;m++)
+                    qh[m]=quads[gq[m]+128u+16u*pair+strip_row];
+                [[unroll]] for(uint i=0;i<2;i++) {
+                    uint b=2u*pair+i;
+                    uvec4 low[MATS], high[MATS];
+                    vec2 f[MATS];
+                    [[unroll]] for(uint m=0;m<MATS;m++) {
+                        uvec4 q=quads[gq[m]+b*16u+strip_row];
+                        uint hlo=qh[m][2u*i], hhi=qh[m][2u*i+1u];
+                        [[unroll]] for(uint j=0;j<4;j++) {
+                            uint lo=(q[j]&0x0f0f0f0fu)|(((hlo>>(2u*j))&0x03030303u)<<4);
+                            uint hi=((q[j]>>4)&0x0f0f0f0fu)|(((hhi>>(2u*j))&0x03030303u)<<4);
+                            low[m][j]=(((lo|0x80808080u)-0x20202020u)^0x80808080u);
+                            high[m][j]=(((hi|0x80808080u)-0x20202020u)^0x80808080u);
+                        }
+                        int sh=int(16u*i);
+                        int s0=bitfieldExtract(int(sc[m][pair]),sh,8);
+                        int s1=bitfieldExtract(int(sc[m][pair]),sh+8,8);
+                        f[m]=vec2(f16vec2(dm[m])*f16vec2(float16_t(s0),float16_t(s1)));
+                    }
+                    [[unroll]] for(uint t=0;t<TOKENS;t++) {
+                        int x[8];
+                        uint blk=p.qx+(t*blocks+8u*g+b)*10u;
+                        [[unroll]] for(uint j=0;j<8;j++)
+                            x[j]=int(words[PACKED ? group_at+(8u*b+4u*(j>>2))*TOKENS+4u*t+(j&3u) : blk+1u+j]);
+                        [[unroll]] for(uint m=0;m<MATS;m++) {
+                            int d0=0, d1=0;
+                            [[unroll]] for(uint j=0;j<2;j++) {
+                                d0=dotPacked4x8AccSatEXT(int(low[m][j]),x[2u*j],d0);
+                                d0=dotPacked4x8AccSatEXT(int(high[m][j]),x[2u*j+1u],d0);
+                            }
+                            [[unroll]] for(uint j=2;j<4;j++) {
+                                d1=dotPacked4x8AccSatEXT(int(low[m][j]),x[2u*j],d1);
+                                d1=dotPacked4x8AccSatEXT(int(high[m][j]),x[2u*j+1u],d1);
+                            }
+                            acc[m][t]=fma(f[m].x,float(d0),fma(f[m].y,float(d1),acc[m][t]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    [[unroll]] for(uint m=0;m<MATS;m++) [[unroll]] for(uint t=0;t<TOKENS;t++) part[((m*TOKENS+t)*KSPLIT+wave)*32u+lane]=acc[m][t];
+    barrier();
+#ifndef SWIGLU
+    if(p.stats!=0 && gl_WorkGroupID.x==0 && wave==KSPLIT-1u) for(uint i=lane;i<64u*ROWS_USED;i+=32u) w[p.stats+i]=0;
+#endif
+    if(wave>=TOKENS || wave>=ROWS_USED) return;
+    uint t=wave;
+    precise float value[MATS];
+    float scale=uintBitsToFloat(words[PACKED ? p.qx+groups*72u*TOKENS+t : p.qx+t*blocks*10u]);
+    [[unroll]] for(uint m=0;m<MATS;m++) {
+        precise float sum=0;
+        [[unroll]] for(uint u=0;u<KSPLIT;u++) sum+=part[((m*TOKENS+t)*KSPLIT+u)*32u+lane];
+        value[m]=sum*scale;
+    }
+#ifdef SWIGLU
+    precise float v=value[0]/(1.0+exp(-value[0]))*value[1];
+    if(p.stats!=0) {
+        float peak=subgroupMax(abs(v));
+        if(lane==0u) atomicMax(w[p.stats+64u*t+gl_WorkGroupID.x%64u],floatBitsToUint(peak));
+    }
+#else
+    precise float v=value[0];
+#endif
+    if(p.inv!=0) v*=uintBitsToFloat(w[p.inv+t]);
+    if(p.residual!=0) v+=uintBitsToFloat(w[p.residual+t*p.rows+row]);
+    if(row<p.rows) w[p.outvec+t*p.rows+row]=floatBitsToUint(v);
+}

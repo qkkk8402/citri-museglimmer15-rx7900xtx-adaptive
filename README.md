@@ -24,21 +24,24 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 
 [Unsloth の配布ページ](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)で利用条件を確認し、次の 2 ファイルを同じディレクトリに置きます。
 
-- `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`（既定）または `Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf`
+- `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`（既定）、`Muse-Glimmer-1.5-30B-UD-Q5_K_M.gguf`、または `Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf`
 - `dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf`
 
 ```bash
 ./serve.sh --weights-dir "$HOME/models/muse-glimmer-1.5"
 ```
 
-IQ4_XS 版を使う場合は次のように指定します。2行目は同じディレクトリにある既存の `Muse-Glimmer-1.5-30B-refusal-direction.gguf` も適用する起動例です。どちらか一方を実行してください。
+Q5_K_M 版や IQ4_XS 版を使う場合は次のように指定します。2行目は同じディレクトリにある既存の `Muse-Glimmer-1.5-30B-refusal-direction.gguf` も適用する起動例です。
 
 ```bash
+./serve.sh --quant Q5_K_M
+./serve.sh --quant Q5_K_M --cvec-mode project
 ./serve.sh --quant IQ4_XS
-./serve.sh --quant IQ4_XS --cvec-mode project
 ```
 
-既定の adaptive は上流の best-first ツリー検証を使います（`--quant IQ4_XS` も上流の標準経路で動作します）。[検証方式と起動例](docs/usage.md#ツリー検証)
+既定の adaptive は上流の best-first ツリー検証を使います。[検証方式と起動例](docs/usage.md#ツリー検証)
+
+`--quant Q5_K_M` は外付けの [k_strips/](k_strips/) モジュール（可逆 16 行ストリップ配置＋専用 INT8 WMMA／複数行シェーダー）により、最大 16 行検証と高速な prefill／decode で動作します。`Q4_K_XL` の既定経路には影響せず、`CITRI_K_STRIPS=0` で無効化できます。
 
 ディレクトリを省略すると、リポジトリ直下の `models/` を使います。`models/` がなければ `/usr/local/share/llm-model/muse-glimmer-1.5/` を探します。起動前に、ほかのプロセスが使っている VRAM を確認してください。
 
@@ -49,7 +52,7 @@ API は `http://127.0.0.1:18653/v1` で待ち受けます。認証はありま�
 | オプション | 環境変数 | 既定値 | 用途 |
 |---|---|---|---|
 | `--weights-dir DIR` | `WEIGHTS_DIR` | 上記の探索先 | モデルディレクトリ |
-| `--quant QUANT` | `TARGET_QUANT` | `Q4_K_XL` | ターゲットを `Q4_K_XL` または `IQ4_XS` から選択。ドラフトは共通 |
+| `--quant QUANT` | `TARGET_QUANT` | `Q4_K_XL` | ターゲットを `Q4_K_XL`、`Q5_K_M`、`IQ4_XS` から選択。ドラフトは共通 |
 | `--mode MODE` | `MODE` | `adaptive` | `adaptive` は対応する経路で最大16行、`fixed` は上流の8行幅に制限 |
 | `--port PORT` | `PORT` | `18653` | ローカルの待ち受けポート（1024～65535） |
 | `--cpus LIST` | `CPUS` | `2-5` | `taskset` に渡す利用可能な CPU 番号 |
@@ -67,5 +70,6 @@ CLI オプションは対応する環境変数より優先されます。モデ�
 - [画像入力の設定とリクエスト](docs/usage.md#画像入力mmproj)
 - [制御ベクトルの設定](docs/usage.md#muse-glimmer-15-の制御ベクトル)
 - [実装、制約、ライセンス表示](docs/implementation.md)
+- [UD-Q5_K_M 向け K-strips 外付けモジュール](k_strips/README.md)
 - [オプトイン設定と廃止した実験機能の評価](docs/opt-in-evaluation.md)
 - [ベンチマーク結果と測定条件](RESULTS.md)

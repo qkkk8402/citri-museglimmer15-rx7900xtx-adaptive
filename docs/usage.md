@@ -177,6 +177,6 @@ CLI 指定がなく、`CITRI_CVEC` が未設定または空なら制御ベクト
 制御ベクトルなしで比較する場合は `CITRI_CVEC='' ./serve.sh` としてください。
 
 実モデルとベクトルを使ったグラフ構築テストは
-`./test.sh --cvec` または `TEST_CVEC=1 ./test.sh` で実行できます。モデルの場所は `WEIGHTS_DIR` で指定できます。IQ4_XS 版では `TARGET_QUANT=IQ4_XS ./test.sh --cvec` を実行します。制御ベクトルの層対応とグラフのディスパッチ引数を GPU を使わずに検査します。
+`./test.sh --cvec` または `TEST_CVEC=1 ./test.sh` で実行できます。モデルの場所は `WEIGHTS_DIR` で指定できます。Q5_K_M 版では `TARGET_QUANT=Q5_K_M ./test.sh --cvec`、IQ4_XS 版では `TARGET_QUANT=IQ4_XS ./test.sh --cvec` を実行します。制御ベクトルの層対応とグラフのディスパッチ引数を GPU を使わずに検査します。
 
 投影とエージェント向け最適化の詳細は [実装資料](implementation.md#制御ベクトルの実装) を参照してください。

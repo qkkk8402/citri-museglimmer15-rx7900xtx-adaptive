@@ -117,6 +117,11 @@ printf fixture > "$iq"
 TARGET_QUANT=IQ4_XS "$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models' "${args[@]}"
 grep -Fzxq "$iq" "$ROUTER_TEST_OUTPUT"
 
+q5="${target/Q4_K_XL/Q5_K_M}"
+printf fixture > "$q5"
+"$launcher_dir/serve.sh" --quant Q5_K_M --mode adaptive --weights-dir 'other models' "${args[@]}"
+grep -Fzxq "$q5" "$ROUTER_TEST_OUTPUT"
+
 # Fixture-driven --opt tests (decoupled from actual patches in scripts/engine-patches.sh).
 cat > "$launcher_dir/scripts/engine-patches.sh" <<'PATCHES'
 local_opt_patches=(

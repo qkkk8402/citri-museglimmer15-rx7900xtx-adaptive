@@ -72,7 +72,7 @@ vision = VisionConfig.configure(ARGV.fetch(0))
 require_relative 'xtx'
 backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
 warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'
-engine = LocalGlimmer.new(recode: ENV['TARGET_QUANT'] != 'IQ4_XS', model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
+engine = LocalGlimmer.new(recode: ENV.fetch('TARGET_QUANT', 'Q4_K_XL') == 'Q4_K_XL', model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
                           model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
                           cvec_settings: cvec_settings)
 begin

@@ -1,4 +1,5 @@
 require_relative 'engine_options'
+require_relative '../k_strips/k_strips'
 
 # The upstream verifier owns tree attention, KV moves and feature injection.
 class Citri::Engine::MuseGlimmer15::RX7900XTX

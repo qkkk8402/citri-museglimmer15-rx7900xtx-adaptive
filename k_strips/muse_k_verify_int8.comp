@@ -1,0 +1,253 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_EXT_control_flow_attributes : require
+// Binary16 arithmetic rounds to nearest even and keeps subnormals, matching half_round.
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4467], 4462, 16);
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 16);
+// Projection of up to 16 token rows (DFlash2 verification) by general Q4_K /
+// Q5_K / Q6_K weights stored as 16-row strips (citri_k_strips) on sub-block
+// INT8 matrix instructions, reading each weight once with zero shared memory
+// and zero barriers inside the K loop.
+//
+// Same workgroup structure as muse_verify_int8.comp: 16 rows (or 8 gate + 8 up
+// rows for SWIGLU) x 16 tokens, KSPLIT=8 waves32 taking alternate 256-column
+// groups. Lanes 0..15 and 16..31 load alternating blocks of a group and
+// exchange via subgroupShuffleXor(16), building the int8 A operand in registers.
+#ifndef KSPLIT
+#define KSPLIT 12
+#endif
+layout(local_size_x=32*KSPLIT) in;
+layout(constant_id=0) const uint format=45;
+layout(constant_id=1) const uint packed=0;
+layout(binding=0,std430) buffer Arena { uint w[]; };
+#include "private_words.glsl"
+layout(binding=0,std430) readonly buffer WeightQuads { uvec4 weight_quads[]; };
+layout(push_constant) uniform Params { uint x,qx,outvec,cols,a,b,residual,inv,tables,rows,stats,stats_stride,tokens; } p;
+#define MAT(T,U) coopmat<T,gl_ScopeSubgroup,16,16,U>
+const uint G_Q4=12, G_Q5=13, G_Q6=14;
+
+shared uint reduced[KSPLIT*256];
+shared int32_t layout_probe[256];
+
+uint weight_row(uint r,out uint base) {
+#ifdef SWIGLU
+    base=r<8u ? p.a : p.b;
+    return gl_WorkGroupID.x*8u+(r&7u);
+#else
+    base=p.a;
+    return gl_WorkGroupID.x*16u+r;
+#endif
+}
+
+uint decode_k45_factors_u32(uvec4 meta, uint b) {
+    uint sh=8u*(b&3u);
+    uint s=((b<4u ? meta.y : meta.z)>>sh)&255u;
+    uint n=((b<4u ? meta.z : meta.w)>>sh)&255u;
+    if(b<4u) { s&=63u; n&=63u; }
+    else {
+        uint extra=n;
+        n=(extra>>4)|((s>>6)<<4);
+        s=(extra&15u)|((((meta.y>>sh)&255u)>>6)<<4);
+    }
+    return packFloat2x16(unpackFloat2x16(meta.x)*f16vec2(float16_t(s),-float16_t(n)));
+}
+
+MAT(int8_t,gl_MatrixUseA) make_a(uint p0, uint p1, uint p2, uint p3) {
+    MAT(int8_t,gl_MatrixUseA) wa;
+    uint part[4]=uint[4](p0,p1,p2,p3);
+    [[unroll]] for(uint e=0;e<4;e++) {
+        i8vec4 v=unpack8(int(part[e]));
+        wa[4u*e]=v.x; wa[4u*e+1u]=v.y; wa[4u*e+2u]=v.z; wa[4u*e+3u]=v.w;
+    }
+    return wa;
+}
+
+void main() {
+    uint lane=gl_SubgroupInvocationID, wave=gl_SubgroupID, tid=gl_LocalInvocationIndex;
+    uint blocks=p.cols/32u, groups=blocks/8u;
+    const uint fmt=format&31u;
+    const uint group_words=(fmt==G_Q6) ? 840u : ((fmt==G_Q5) ? 704u : 576u);
+
+    uint row=lane&15u, half_idx=lane>>4, base;
+    uint wrow=weight_row(row,base);
+    uint strip_row=wrow&15u;
+    uint strip_off=base+(wrow>>4)*(groups*group_words);
+
+    MAT(float,gl_MatrixUseAccumulator) acc=MAT(float,gl_MatrixUseAccumulator)(0.0);
+
+    if(fmt==G_Q4 || fmt==G_Q5) {
+        const bool five=(fmt==G_Q5);
+        const uint meta_quad=five ? 160u : 128u;
+        for(uint g=wave;g<groups;g+=KSPLIT) {
+            uint gq=(strip_off+g*group_words)>>2;
+            // Lanes 0..15 load meta and half 0 of qh; lanes 16..31 load half 1 of qh (and meta)
+            uvec4 meta=weight_quads[gq+meta_quad+strip_row];
+            // Process 4 pairs of blocks: lanes 0..15 load block 2*p, lanes 16..31 load block 2*p+1
+            uvec4 qh_own=five ? weight_quads[gq+128u+16u*half_idx+strip_row] : uvec4(0);
+            uint xsum_base=packed!=0 ? p.qx+g*1152u+1024u+8u*row : p.qx+(row*blocks+8u*g)*10u+9u;
+            uint xsum_step=packed!=0 ? 1u : 10u;
+
+            uvec4 q_cur=weight_quads[gq+half_idx*16u+strip_row];
+            [[unroll]] for(uint pr=0;pr<4;pr++) {
+                uvec4 q_mine=q_cur;
+                if(pr<3u) q_cur=weight_quads[gq+(2u*(pr+1u)+half_idx)*16u+strip_row];
+                uint h_need=pr>>1;
+                uint hw0=0u, hw1=0u;
+                if(five) {
+                    uint idx0=2u*(pr&1u), idx1=idx0+1u;
+                    uint s0=qh_own[idx0], s1=qh_own[idx1];
+                    hw0=(half_idx==h_need) ? s0 : subgroupShuffleXor(s0,16);
+                    hw1=(half_idx==h_need) ? s1 : subgroupShuffleXor(s1,16);
+                }
+                [[unroll]] for(uint h=0;h<2;h++) {
+                    uint b=2u*pr+h;
+                    MAT(int8_t,gl_MatrixUseB) xb0, xb1;
+                    if(packed!=0) {
+                        uint at=p.qx+g*1152u+(2u*b)*64u;
+                        coopMatLoad(xb0,w,at,4u,gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(xb1,w,at+64u,4u,gl_CooperativeMatrixLayoutColumnMajor);
+                    } else {
+                        uint at=p.qx+(8u*g+b)*10u+1u;
+                        coopMatLoad(xb0,w,at,blocks*10u,gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(xb1,w,at+4u,blocks*10u,gl_CooperativeMatrixLayoutColumnMajor);
+                    }
+                    float xsum=float(int(w[xsum_base+xsum_step*b]));
+                    uvec4 qb;
+                    [[unroll]] for(uint m=0;m<4;m++) {
+                        uint other=subgroupShuffleXor(q_mine[m],16);
+                        qb[m]=(half_idx==h) ? q_mine[m] : other;
+                    }
+                    uint hw=(h==0u) ? hw0 : hw1;
+                    uvec4 lo=qb&0x0f0f0f0fu;
+                    uvec4 hi=(qb>>4)&0x0f0f0f0fu;
+                    if(five) {
+                        lo[0]|=(hw<<4)&0x10101010u; hi[0]|=(hw<<3)&0x10101010u;
+                        lo[1]|=(hw<<2)&0x10101010u; hi[1]|=(hw<<1)&0x10101010u;
+                        lo[2]|=hw&0x10101010u;      hi[2]|=(hw>>1)&0x10101010u;
+                        lo[3]|=(hw>>2)&0x10101010u; hi[3]|=(hw>>3)&0x10101010u;
+                    }
+                    MAT(int32_t,gl_MatrixUseAccumulator) sums=MAT(int32_t,gl_MatrixUseAccumulator)(0);
+                    sums=coopMatMulAdd(make_a(lo[0],hi[0],lo[1],hi[1]),xb0,sums);
+                    sums=coopMatMulAdd(make_a(lo[2],hi[2],lo[3],hi[3]),xb1,sums);
+
+                    uint f_own=decode_k45_factors_u32(meta,b);
+                    [[unroll]] for(uint i=0;i<8;i++) {
+                        uint r=2u*i+half_idx;
+                        vec2 fi=unpackHalf2x16(subgroupShuffle(f_own,r));
+                        acc[i]=fma(fi.x,float(sums[i]),fma(fi.y,xsum,acc[i]));
+                    }
+                }
+            }
+        }
+    } else if(fmt==G_Q6) {
+        for(uint g=wave;g<groups;g+=KSPLIT) {
+            uint gb=strip_off+g*group_words;
+            uint gq=gb>>2;
+            uvec4 sc=weight_quads[gq+192u+strip_row];
+            float16_t d=unpackFloat2x16(private_words[gb+832u+(strip_row>>1)])[strip_row&1u];
+            uvec4 q_cur=weight_quads[gq+half_idx*16u+strip_row];
+            uvec4 qh_cur=weight_quads[gq+128u+strip_row];
+            [[unroll]] for(uint pr=0;pr<4;pr++) {
+                uvec4 q_mine=q_cur;
+                uvec4 qh_pair=qh_cur;
+                if(pr<3u) {
+                    q_cur=weight_quads[gq+(2u*(pr+1u)+half_idx)*16u+strip_row];
+                    qh_cur=weight_quads[gq+128u+16u*(pr+1u)+strip_row];
+                }
+                [[unroll]] for(uint h=0;h<2;h++) {
+                    uint b=2u*pr+h;
+                    MAT(int8_t,gl_MatrixUseB) xb0, xb1;
+                    if(packed!=0) {
+                        uint at=p.qx+g*1152u+(2u*b)*64u;
+                        coopMatLoad(xb0,w,at,4u,gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(xb1,w,at+64u,4u,gl_CooperativeMatrixLayoutColumnMajor);
+                    } else {
+                        uint at=p.qx+(8u*g+b)*10u+1u;
+                        coopMatLoad(xb0,w,at,blocks*10u,gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(xb1,w,at+4u,blocks*10u,gl_CooperativeMatrixLayoutColumnMajor);
+                    }
+                    uvec4 qb;
+                    [[unroll]] for(uint m=0;m<4;m++) {
+                        uint other=subgroupShuffleXor(q_mine[m],16);
+                        qb[m]=(half_idx==h) ? q_mine[m] : other;
+                    }
+                    uint hlo=qh_pair[2u*h], hhi=qh_pair[2u*h+1u];
+                    uvec4 lo, hi;
+                    [[unroll]] for(uint j=0;j<4;j++) {
+                        uint l0=(qb[j]&0x0f0f0f0fu)|(((hlo>>(2u*j))&0x03030303u)<<4);
+                        uint h0=((qb[j]>>4)&0x0f0f0f0fu)|(((hhi>>(2u*j))&0x03030303u)<<4);
+                        lo[j]=(((l0|0x80808080u)-0x20202020u)^0x80808080u);
+                        hi[j]=(((h0|0x80808080u)-0x20202020u)^0x80808080u);
+                    }
+                    MAT(int32_t,gl_MatrixUseAccumulator) s0=coopMatMulAdd(make_a(lo[0],hi[0],lo[1],hi[1]),xb0,MAT(int32_t,gl_MatrixUseAccumulator)(0));
+                    MAT(int32_t,gl_MatrixUseAccumulator) s1=coopMatMulAdd(make_a(lo[2],hi[2],lo[3],hi[3]),xb1,MAT(int32_t,gl_MatrixUseAccumulator)(0));
+                    int sh=int(16u*h);
+                    int sc0=bitfieldExtract(int(sc[pr]),sh,8);
+                    int sc1=bitfieldExtract(int(sc[pr]),sh+8,8);
+                    uint f_own=packFloat2x16(f16vec2(d)*f16vec2(float16_t(sc0),float16_t(sc1)));
+                    [[unroll]] for(uint i=0;i<8;i++) {
+                        uint r=2u*i+half_idx;
+                        vec2 fi=unpackHalf2x16(subgroupShuffle(f_own,r));
+                        acc[i]=fma(fi.x,float(s0[i]),fma(fi.y,float(s1[i]),acc[i]));
+                    }
+                }
+            }
+        }
+    }
+
+    for(uint i=tid;i<256u;i+=32u*KSPLIT) layout_probe[i]=int32_t(i);
+    [[unroll]] for(uint i=0;i<8;i++) reduced[wave*256u+(2u*i+half_idx)*16u+row]=floatBitsToUint(acc[i]);
+    barrier();
+    if(wave!=0u) return;
+    bool expected;
+    {
+        MAT(int32_t,gl_MatrixUseAccumulator) index;
+        MAT(int8_t,gl_MatrixUseA) aindex;
+        coopMatLoad(index,layout_probe,0,16,gl_CooperativeMatrixLayoutRowMajor);
+        bool ok=index.length()==8 && aindex.length()==16;
+        for(uint i=0;i<8 && ok;i++) ok=uint(index[i])==(2u*i+half_idx)*16u+row;
+        expected=subgroupAll(ok);
+    }
+#ifndef SWIGLU
+    if(p.stats!=0 && gl_WorkGroupID.x==0) for(uint i=lane;i<64u*p.tokens;i+=32u) w[p.stats+i]=0;
+#endif
+    float poison=expected ? 0.0 : uintBitsToFloat(0x7fc00000u);
+    uint c=row;
+    float xs=uintBitsToFloat(w[packed!=0 ? p.qx+groups*1152u+c : p.qx+c*blocks*10u]);
+    float v[8];
+    [[unroll]] for(uint i=0;i<8;i++) {
+        uint r=2u*i+half_idx;
+        float sum=0;
+        [[unroll]] for(uint u=0;u<KSPLIT;u++) sum+=uintBitsToFloat(reduced[u*256u+r*16u+c]);
+        v[i]=sum*xs+poison;
+    }
+#ifdef SWIGLU
+    float peak=0;
+    [[unroll]] for(uint i=0;i<4;i++) {
+        float gate=v[i], up=v[i+4];
+        float h=gate/(1.0+exp(-gate))*up;
+        uint out_row=gl_WorkGroupID.x*8u+2u*i+half_idx;
+        if(c<p.tokens && out_row<p.rows) w[p.outvec+c*p.rows+out_row]=floatBitsToUint(h);
+        peak=max(peak,abs(h));
+    }
+    peak=max(peak,subgroupShuffleXor(peak,16));
+    if(lane<16u && c<p.tokens) atomicMax(w[p.stats+64u*c+gl_WorkGroupID.x%64u],floatBitsToUint(peak));
+#else
+    [[unroll]] for(uint i=0;i<8;i++) {
+        uint out_row=gl_WorkGroupID.x*16u+2u*i+half_idx;
+        if(c<p.tokens && out_row<p.rows) {
+            float x=v[i];
+            if(p.residual!=0) x+=uintBitsToFloat(w[p.residual+c*p.rows+out_row]);
+            w[p.outvec+c*p.rows+out_row]=floatBitsToUint(x);
+        }
+    }
+#endif
+}
