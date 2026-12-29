@@ -152,12 +152,15 @@ case "${VISION-auto}" in
     auto|gpu|cpu|off) ;;
     *) argument_error 'VISION must be auto, gpu, cpu or off' ;;
 esac
+opt_status=()
 for entry in "${local_opt_patches[@]}"; do
-    IFS=: read -r _ _ env_var _ <<< "$entry"
+    IFS=: read -r opt _ env_var _ <<< "$entry"
     value=${!env_var:-0}
     [[ $value == 0 || $value == 1 ]] || argument_error "$env_var must be 0 or 1"
     export "$env_var=$value"
+    opt_status+=("$opt=$value")
 done
+export CITRI_OPT_IN_STATUS="${opt_status[*]}"
 if (( router )); then
     command -v node >/dev/null || { echo 'The router requires Node.js 22.19 or later.' >&2; exit 1; }
     exec node "$script_dir/server/router.mjs" "${backend_args[@]}"

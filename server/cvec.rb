@@ -55,6 +55,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       @vectors = vectors
       MuseGlimmer.prepend(self)
       warn "Control vector project #{path} scale=#{scale} layers=#{layers.first}..#{layers.last} (#{vectors.size} directions)"
+      {mode: mode, scale: scale, layers: vectors.keys.freeze}.freeze
     end
 
     def self.shader(name)

@@ -135,6 +135,7 @@ cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s' "${CITRI_TEST_ALPHA:-unset}${CITRI_TEST_BETA:-unset}" > "$ROUTER_TEST_OUTPUT.opts"
+printf '%s' "$CITRI_OPT_IN_STATUS" > "$ROUTER_TEST_OUTPUT.status"
 printf '%s\0' "$@" > "$ROUTER_TEST_OUTPUT"
 STUB
 chmod +x "$fixture/bin/node"
@@ -143,6 +144,7 @@ cat > "$fixture/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s' "${CITRI_TEST_ALPHA:-unset}${CITRI_TEST_BETA:-unset}" > "$ROUTER_TEST_OUTPUT.opts"
+printf '%s' "$CITRI_OPT_IN_STATUS" > "$ROUTER_TEST_OUTPUT.status"
 printf '%s\0' "$@" > "$ROUTER_TEST_OUTPUT"
 STUB
 chmod +x "$fixture/bin/taskset"
@@ -152,6 +154,7 @@ chmod +x "$fixture/bin/taskset"
     launch=("$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models')
     "${launch[@]}"
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 00 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.status") == 'alpha=0 beta=0' ]]
     "${launch[@]}" --opt alpha
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 10 ]]
     "${launch[@]}" --opt=beta
@@ -164,15 +167,18 @@ chmod +x "$fixture/bin/taskset"
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 11 ]]
     CITRI_TEST_ALPHA=1 CITRI_TEST_BETA=1 "${launch[@]}" --opt none
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 00 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.status") == 'alpha=0 beta=0' ]]
     CITRI_TEST_ALPHA=1 "${launch[@]}"
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 10 ]]
     "${launch[@]}" --opt all --opt none --opt beta
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 01 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.status") == 'alpha=0 beta=1' ]]
 
     # Router path exports opt-in env vars and does not forward --opt to router.mjs.
     rm -f -- "$ROUTER_TEST_OUTPUT" "$ROUTER_TEST_OUTPUT.opts"
     "$launcher_dir/serve.sh" --no-models-autoload --opt alpha,beta "${args[@]}"
     [[ $(<"$ROUTER_TEST_OUTPUT.opts") == 11 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.status") == 'alpha=1 beta=1' ]]
     ! grep -Fzq -- '--opt' "$ROUTER_TEST_OUTPUT"
 
     # Invalid --opt values and invalid env values fail with exit code 2.
@@ -184,6 +190,13 @@ chmod +x "$fixture/bin/taskset"
     check_invalid --opt alpha,
     check_invalid --opt ,alpha
     check_invalid --opt alpha,,beta
+
+    # Changing only the registry adds and removes entries in the reported options.
+    cat > "$launcher_dir/scripts/engine-patches.sh" <<'PATCHES'
+local_opt_patches=("gamma-fast:gamma-patch:CITRI_TEST_GAMMA:Enable the new test patch")
+PATCHES
+    CITRI_OPT_IN_STATUS='alpha=1 beta=1' "${launch[@]}" --opt all
+    [[ $(<"$ROUTER_TEST_OUTPUT.status") == 'gamma-fast=1' ]]
 )
 
 printf 'Launcher tests passed\n'

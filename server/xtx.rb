@@ -1,3 +1,5 @@
+require_relative 'engine_options'
+
 # The upstream verifier owns tree attention, KV moves and feature injection.
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   # CPU image encoding uses the handle already opened for tokenization.
@@ -11,7 +13,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
   module LocalWidth
     def widest
-      return 8 if ENV['MODE'] == 'fixed' || ENV['CITRI_TREE_LIMIT8'] == '1'
+      return 8 if AdaptiveEngineOptions.fixed_verification?
       super
     end
   end
@@ -22,5 +24,5 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       super(chain, count, mode, false)
     end
   end
-  Compute.singleton_class.prepend(BlockingWait) if ENV['CITRI_XTX_POLL'] == '0'
+  Compute.singleton_class.prepend(BlockingWait) if AdaptiveEngineOptions.blocking_wait?
 end

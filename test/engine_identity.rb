@@ -29,7 +29,14 @@ class EngineIdentityTest < Minitest::Test
   end
 
   def setup
-    @app = Engine.new
+    env = ENV.to_h
+    begin
+      ENV.update('CITRI_OPT_IN_STATUS' => 'new-patch=1 old-patch=0', 'MODE' => 'adaptive',
+                 'CITRI_TREE_LIMIT8' => '1', 'CITRI_MUSE_VERIFY_ROWS' => '0', 'CITRI_XTX_POLL' => '0')
+      @app = Engine.new(cvec_settings: {mode: 'project', scale: 0.5, layers: [2, 5]})
+    ensure
+      ENV.replace(env)
+    end
     @client = Citri::LocalClient.new(@app)
     @props = JSON.parse(Rack::MockRequest.new(@app).get('/props').body)
   end
@@ -40,6 +47,18 @@ class EngineIdentityTest < Minitest::Test
     assert_match(/\A[0-9a-f]{40}\z/, @props.fetch('engine_revision'))
     assert_equal true, @props.fetch('provider_test')
     assert_equal @app.model_id, @props.fetch('model_alias')
+    assert_equal(
+      {'opt_in' => {'new-patch' => true, 'old-patch' => false}, 'cvec' => true,
+       'verification_mode' => 'fixed8', 'verify_rows' => false, 'gpu_wait' => 'blocking'},
+      @props.fetch('engine_options')
+    )
+    assert_equal({'mode' => 'project', 'scale' => 0.5, 'layers' => [2, 5]}, @props.fetch('cvec'))
+  end
+
+  def test_default_settings
+    expected = {opt_in: {}, cvec: false, verification_mode: 'adaptive', verify_rows: true, gpu_wait: 'auto'}
+    assert_equal expected, AdaptiveEngineOptions.snapshot(cvec_enabled: false, env: {})
+    assert AdaptiveEngineOptions.fixed_verification?('MODE' => 'fixed')
   end
 
   def test_buffered_chat_and_text_keep_the_model_id
@@ -74,9 +93,10 @@ class EngineIdentityTest < Minitest::Test
   end
 
   def assert_identity(response)
-    keys = %w[engine engine_version engine_revision]
+    keys = %w[engine engine_version engine_revision engine_options]
     keys << 'adaptive_revision' if @props.key?('adaptive_revision')
     keys.each { |key| assert_equal @props.fetch(key), response.fetch(key) }
     assert_equal @app.model_id, response.fetch('model')
+    refute response.key?('cvec')
   end
 end

@@ -1,4 +1,5 @@
 require 'open3'
+require_relative 'engine_options'
 
 # Attach the same identity to buffered replies and to each SSE frame that
 # carries the completion envelope. Citri core still owns serialization.
@@ -32,10 +33,21 @@ module AdaptiveEngineIdentity
   IDENTITY = read(File.expand_path('..', __dir__))
   private_constant :IDENTITY
 
-  def properties = super.merge(IDENTITY)
+  def initialize(cvec_settings: nil, **kwargs)
+    @adaptive_cvec_settings = cvec_settings
+    options = AdaptiveEngineOptions.snapshot(cvec_enabled: !cvec_settings.nil?)
+    @adaptive_response_metadata = IDENTITY.merge(engine_options: options).freeze
+    super(**kwargs)
+  end
+
+  def properties
+    properties = super.merge(@adaptive_response_metadata)
+    properties[:cvec] = @adaptive_cvec_settings if @adaptive_cvec_settings
+    properties
+  end
 
   private
 
-  def complete_response(base, ...) = super(base.merge(IDENTITY), ...)
-  def stream_response(base, ...) = super(base.merge(IDENTITY), ...)
+  def complete_response(base, ...) = super(base.merge(@adaptive_response_metadata), ...)
+  def stream_response(base, ...) = super(base.merge(@adaptive_response_metadata), ...)
 end

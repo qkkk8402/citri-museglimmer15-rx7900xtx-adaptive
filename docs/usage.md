@@ -73,8 +73,28 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 | `engine_version` | ビルド済みの上流エンジンのバージョン番号 |
 | `engine_revision` | ビルド済みの上流エンジンのコミット |
 | `adaptive_revision` | サーバーが参照するadaptiveのGitコミット。Gitで取得できるときのみ表示し、追跡済みファイルに変更がある場合は `-dirty` を付ける |
+| `engine_options` | サーバー起動時に確定した推論オプション |
 
 既存のモデルID `muse-glimmer-1.5-30b` は引き続き `model` に入ります。単独起動時は `GET /props` でもエンジン情報を確認できます。
+
+`engine_options` は、通常のJSON応答とストリーミングのJSONチャンクで共通です。
+
+```json
+{
+  "engine_options": {
+    "opt_in": {"penalty-tree": true, "full64": false},
+    "cvec": false,
+    "verification_mode": "adaptive",
+    "verify_rows": true,
+    "gpu_wait": "auto"
+  }
+}
+```
+
+- `opt_in` には、`./serve.sh --help` に載る独自パッチを `--opt` と同じ名前で表示します。CLIと環境変数の優先順位を反映した値で、未指定のパッチは `false` です。Full64などの適用条件や、個々のリクエストで選ばれたカーネルはこの値からは分かりません。
+- `verification_mode` は8行に制限する設定で `fixed8`、通常は `adaptive` です。`verify_rows` は行単位の検証カーネルの設定です。
+- `gpu_wait` は上流の待機方針を使う `auto` と、ブロッキング待機に切り替える `blocking` のどちらかです。
+- 制御ベクトルを読み込んだときは `cvec` が `true` になります。単独起動時の `GET /props` には、追加で `cvec` オブジェクトに方式、強度、適用レイヤーの一覧が入ります。
 
 サーバーはツール呼び出しを返します。ツールはクライアント側で実行します。模擬ツールによる確認では、起動直後のサーバーに対して `python3 tools/bench-agent.py` を実行します。在庫照会、注文追跡、複数商品の合計について、ツール名、引数、最終回答、所要時間、再利用トークン数を確認します。模擬ツールはローカルの固定データを使います。
 

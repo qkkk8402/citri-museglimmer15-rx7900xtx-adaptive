@@ -67,13 +67,14 @@ managed = ENV['CITRI_MANAGED'] == '1'
 port = managed ? 0 : Integer(ENV.fetch('PORT'))
 abort 'expected an unprivileged port' unless managed || (1024..65535).cover?(port)
 require_relative "cvec"
-LocalGlimmer::ControlVector.install(ARGV.drop(2), File.dirname(ARGV.first))
+cvec_settings = LocalGlimmer::ControlVector.install(ARGV.drop(2), File.dirname(ARGV.first))
 vision = VisionConfig.configure(ARGV.fetch(0))
 require_relative 'xtx'
 backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
 warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'
 engine = LocalGlimmer.new(recode: ENV['TARGET_QUANT'] != 'IQ4_XS', model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
-                          model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')))
+                          model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
+                          cvec_settings: cvec_settings)
 begin
   Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: 8) do |server|
     %w[TERM INT].each { |sig| trap(sig) { server.shutdown } }

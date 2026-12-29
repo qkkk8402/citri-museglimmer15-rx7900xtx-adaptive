@@ -17,17 +17,17 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       ENV.delete('CITRI_NORM_ADD')
 
       ENV.delete('CITRI_CVEC')
-      ControlVector.install([], @directory)
+      raise 'reported an unset control vector' if ControlVector.install([], @directory)
       raise 'unexpected default projection' if MuseGlimmer.ancestors.include?(ControlVector)
 
       ENV['CITRI_CVEC'] = ''
       ENV['CITRI_CVEC_SCALE'] = '0.5'
-      ControlVector.install([], @directory)
+      raise 'reported an empty control vector path' if ControlVector.install([], @directory)
       raise 'empty environment path enabled projection' if MuseGlimmer.ancestors.include?(ControlVector)
 
       ENV['CITRI_CVEC'] = @path
       ENV['CITRI_CVEC_SCALE'] = '0'
-      ControlVector.install([], @directory)
+      raise 'reported a zero-scale control vector' if ControlVector.install([], @directory)
       raise 'zero environment scale enabled projection' if MuseGlimmer.ancestors.include?(ControlVector)
 
       ENV['CITRI_CVEC_SCALE'] = '0.5'
@@ -45,10 +45,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
         verify_group(layers, layers.to_a - [0], 1.0)
       end
 
-      ControlVector.install(
+      settings = ControlVector.install(
         ['--cvec-mode', 'project', '--control-vector-scaled', "#{@path}:0.5",
          '--control-vector-layer-range', '2', '5'], @directory
       )
+      raise 'wrong control vector settings' unless settings == {mode: 'project', scale: 0.5, layers: [2, 3, 4, 5]}
       verify_group(0...4, [2, 3], 0.5)
       verify_group(4...8, [4, 5], 0.5)
       verify_group(8...12, [], 0.5)

@@ -16,7 +16,7 @@ apply_patch_file() {
 
 upstream_prs=()
 
-# Opt-in local patches (default off). Single source of truth for both build and serve.sh --opt.
+# Opt-in local patches (default off). Used by the build, --opt and the API metadata.
 # To retire a patch, delete its file under patches/local/ and remove its line below.
 # Format: "opt-name:patch-stem:ENV_VAR:description"
 local_opt_patches=(
