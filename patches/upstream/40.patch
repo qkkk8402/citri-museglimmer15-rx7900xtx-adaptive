@@ -1,0 +1,219 @@
+From a866fb808edf16d0b78c95238cdaf5019a23d9b8 Mon Sep 17 00:00:00 2001
+From: qkkk8402 <124102281+qkkk8402@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:29:06 +0900
+Subject: [PATCH] Fuse key normalization, RoPE and cache writes in Muse
+ attention
+
+Fuse the per-head RMS norm, optional RoPE, and cache write into op 35
+so each wave writes the key directly from registers. The Q rotation
+and the K and V cache writes can run together before attention.
+
+The measured verifier schedules use 52 fewer dispatches and barriers.
+The five-layer drafter forecast with deferred injection uses 10 fewer
+dispatches and 6 fewer barriers. Injection alone uses 5 fewer dispatches
+and 1 fewer barrier. The verifier and drafter arenas shrink by 2.41 MiB
+in total at a context capacity of 4,096.
+---
+ .../museglimmer15/rx7900xtx/muse_drafter.rb   | 19 ++++----
+ .../museglimmer15/rx7900xtx/muse_glimmer.rb   | 40 +++++++++++------
+ .../museglimmer15/rx7900xtx/muse_verifier.rb  |  2 +-
+ shaders/decode.comp                           | 43 +++++++++++++++++++
+ 4 files changed, 78 insertions(+), 26 deletions(-)
+
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+index 4cc8b84..b2d20b8 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -196,24 +196,21 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     # Writes each [layer, K, V] to its ring, kept as the target's
+     # sliding-window layers keep theirs, and returns the rotated queries q of
+-    # the current layer (nil without). Only a K write depends on another of
+-    # these ops, its rotation: the others run without barriers between them.
++    # the current layer (nil without). All writes and rotations are independent
++    # and run without barriers between them.
+     def write_kv(entries, position, q = nil)
+       from = @dispatches.size
+-      rotated = entries.map do |layer, k, v|
++      kvheads = meta('attention.head_count_kv')
++      dim = meta('attention.key_length')
++      freq = meta('rope.freq_base')
++      entries.each do |layer, k, v|
+         @layer = layer
+-        _, vc, blocks, ring = caches(layer)
++        kc, vc, blocks, ring = caches(layer)
+         ring_cache(v, blocks*32, ring, position, true, vc)
+-        rotate(k, 'attn_k_norm', meta('attention.head_count_kv'), position)
++        rotate_attention_cache(k, weight('attn_k_norm.weight').first, kvheads, dim, dim, position, position, freq, 1, ring, kc)
+       end
+       queries = q && rotate(q, 'attn_q_norm', meta('attention.head_count'), position)
+       unjoin(from)
+-      from = @dispatches.size
+-      entries.zip(rotated) do |(layer, _, _), k|
+-        kc, _, blocks, ring = caches(layer)
+-        ring_cache(k, blocks*32, ring, position, false, kc)
+-      end
+-      unjoin(from)
+       queries
+     end
+ 
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index 358439d..21ba55b 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -196,7 +196,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # Op 10 reads the residual, the weighted branch and the branch's RMS
+     # factor; the head ops read and write their own rows.
+     HEAD_FIELDS = { 10 => [1,2,3,4], 11 => [1,2,3,6], 23 => [1], 24 => [1,2,4,6], 26 => [1,2,3,4,6], 27 => [1,2,3,5,6], 34 => [1,2,3,5,6], 30 => [1,2], 31 => [1,2,3,5], 33 => [1,2,3,5,6,10],
+-                    28 => [1,3], 29 => [1,3], 32 => [1,2], 42 => [1,2] }.freeze
++                    28 => [1,3], 29 => [1,3], 32 => [1,2], 35 => [1,6,7], 42 => [1,2] }.freeze
+     def token_fields(op) = HEAD_FIELDS.fetch(op) { super }
+ 
+     # Attention advances q, the partials and the position.
+@@ -420,9 +420,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       end
+       before = @prompt_dispatches.size
+       super
+-      # Ops decode runs without a barrier after them (the V cache write and
+-      # the query rotation, whose outputs the next ops do not read) run so in
+-      # prompt schedules too.
++      # Preserve the decode schedule's unjoined ops in prompt schedules when
++      # an op maps to a single prompt dispatch.
+       @prompt_dispatches.last[4] = true if @unjoined_ops&.key?(args.object_id) && @prompt_dispatches.size == before+1
+     end
+ 
+@@ -725,17 +724,32 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # that unwritten slots weigh nothing. Full caches hold 4-bit asymmetric
+     # groups of 32 channels, five words each (op 29), at every position for
+     # prompt-cache transfers.
+-    def write_attention_cache(vec, blocks, ring, value: false)
++    def allocate_attention_cache(blocks, ring, value: false)
+       if ring.zero?
+         cache = reserve_session(@capacity * blocks * 5)
+         @kv_layout << [cache, blocks * 5, 1]
++        cache
++      else
++        session_state(ring_words(blocks*32, ring))
++      end
++    end
++
++    def write_attention_cache(vec, blocks, ring, value: false)
++      cache = allocate_attention_cache(blocks, ring, value: value)
++      if ring.zero?
+         record(0, (blocks + 1) / 2, 29, vec, cache, @position, blocks)
+       else
+-        cache = ring_cache(vec, blocks*32, ring, @position, value)
++        ring_cache(vec, blocks*32, ring, @position, value, cache)
+       end
+       cache
+     end
+ 
++    def rotate_attention_cache(vec, norm_weight, kvheads, dim, rot, rope_pos, cache_pos, freq, neox, ring, cache = nil)
++      cache ||= allocate_attention_cache(kvheads * dim / 32, ring)
++      record(0, kvheads, 35, vec, norm_weight, cache, dim, rot, rope_pos, cache_pos, @eps, bits(freq), neox, ring, kvheads)
++      cache
++    end
++
+     # What belongs to a session (the K/V and the rings) lies together, in whole
+     # pages, so that it can be bound to other memory (SessionSlots): the words
+     # first...last. Its parts are 16-byte aligned. The page is that of sparse
+@@ -805,16 +819,14 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       rot = sliding ? meta('rope.dimension_count') : 0
+       freq = sliding ? meta('rope.freq_base_swa') : meta('rope.freq_base')
+       blocks = kvheads * dim / 32
+-      # Only the K cache write depends on another of these four ops.
++      # V cache write, K norm+RoPE+cache write and Q norm+RoPE are independent.
++      # Launch the smaller KV ops before the wider Q rotation so they overlap.
+       vc = write_attention_cache(v, blocks, ring, value: true)
+       @dispatches.last[3] = true
+-      qrot, krot = [[q, heads, 'q'], [k, kvheads, 'k']].map do |vec, n, name|
+-        y = alloc(dim * n)
+-        record(0, n, 5, vec, weight("attn_#{name}_norm.weight").first, y, dim, dim, rot, rope_position, @eps, bits(freq))
+-        y
+-      end
+-      @dispatches[-2][3] = true
+-      kc = write_attention_cache(krot, blocks, ring)
++      kc = rotate_attention_cache(k, weight('attn_k_norm.weight').first, kvheads, dim, rot, rope_position, @position, freq, 0, ring)
++      @dispatches.last[3] = true
++      qrot = alloc(dim * heads)
++      record(0, heads, 5, q, weight('attn_q_norm.weight').first, qrot, dim, dim, rot, rope_position, @eps, bits(freq))
+       # Longer caches give each workgroup more 32-position chunks, which keeps
+       # the merge short while about 96 tiles per group of eight query heads
+       # stay busy.
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+index 96ad2f4..588e2f2 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -121,7 +121,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       super
+     end
+ 
+-    def write_attention_cache(vec, blocks, ring, value: false)
++    def allocate_attention_cache(blocks, ring, value: false)
+       super.tap do |cache|
+         (@row_caches ||= []) << (ring.zero? ? [cache, blocks*5, 0, 1] : [cache, blocks*32, ring, value ? 3 : 2])
+       end
+diff --git a/shaders/decode.comp b/shaders/decode.comp
+index 5cd892e..06f7606 100644
+--- a/shaders/decode.comp
++++ b/shaders/decode.comp
+@@ -572,6 +572,48 @@ void cache_q4() {
+     if(lane%32==0) w[base]=packHalf2x16(vec2(scale,offset));
+     if(lane%8==0) w[base+1+(lane%32)/8]=nibble;
+ }
++// 35: Fused per-head RMS norm, RoPE and K cache write (BF16 ring or Q4 full).
++// a input K, b k_norm weight, c cache, d dim, e rot, f rope position word,
++// g cache position word, h eps bits, i freq_base bits, j neox (0 NORM, 1 NEOX),
++// k ring length (0 Q4 full, >0 BF16 ring), l kvheads.
++void rope_norm_cache() {
++#ifdef PROMPT
++    if(token>0 && w[p.g]==w[p.g-1]) return;
++#endif
++    uint dim=p.d, base=p.a+row*dim, rot=p.e;
++    float ss=0;
++    for(uint t=lane;t<dim;t+=64) { float x=readf(base+t); ss+=x*x; }
++    float inv=inversesqrt(sum64(ss)/float(dim)+uintBitsToFloat(p.h));
++    bool neox=p.j!=0;
++    uint slot=p.k==0 ? w[p.g] : w[p.g]%p.k;
++    for(uint t=lane;t<dim;t+=64) {
++        float x=readf(base+t)*readf(p.b+t)*inv;
++        if(t<rot) {
++            uint pair=neox ? t%(rot/2) : t/2, other=neox ? (t<rot/2 ? t+rot/2 : t-rot/2) : t^1u;
++            bool first_of_pair=neox ? t<rot/2 : (t&1u)==0;
++            float theta=float(w[p.f])*pow(uintBitsToFloat(p.i),-2.0*float(pair)/float(rot));
++            float y=readf(base+other)*readf(p.b+other)*inv;
++            x=x*cos(theta)+(first_of_pair ? -y : y)*sin(theta);
++        }
++        if(p.k!=0) {
++            uint bits=floatBitsToUint(x);
++            float qx=clamp(uintBitsToFloat((bits+0x7fffu+((bits>>16)&1u))&0xffff0000u),-65504.0,65504.0);
++            halves[2*p.c+slot*(p.l*dim)+row*dim+t]=float16_t(qx);
++        } else {
++            float low=-subgroupClusteredMax(-x,32), high=subgroupClusteredMax(x,32);
++            float span=high-low>0.0 ? high-low : abs(high);
++            float scale=half_rtne(max(span/15.0,1.0/16777216.0));
++            float offset=half_rtne(low/scale);
++            uint code=uint(clamp(roundEven(x/scale-offset),0.0,15.0));
++            uint nibble=code<<(4*(lane%8));
++            nibble|=subgroupShuffleXor(nibble,1); nibble|=subgroupShuffleXor(nibble,2); nibble|=subgroupShuffleXor(nibble,4);
++            uint group=(row*dim+t)/32;
++            uint dst=p.c+(slot*(p.l*(dim/32))+group)*5;
++            if(lane%32==0) w[dst]=packHalf2x16(vec2(scale,offset));
++            if(lane%8==0) w[dst+1+(lane%32)/8]=nibble;
++        }
++    }
++}
+ // Each recent token occurs in exactly one lane. Apply the penalties before
+ // the top-k reduction.
+ // The recent tokens, then the presence and the repetition penalty.
+@@ -619,6 +661,7 @@ void execute_token() {
+     case 31: merge_head(); break;
+     case 33: quantize_token_reduced(); break;
+     case 34: quantize_peak(); break;
++    case 35: rope_norm_cache(); break;
+     case 28: cache_bf16(); break;
+     case 29: cache_q4(); break;
+     case 32: top_candidates(); break;
+-- 
+2.53.0
+

@@ -49,5 +49,5 @@ module AdaptiveEngineIdentity
   private
 
   def complete_response(base, ...) = super(base.merge(@adaptive_response_metadata), ...)
-  def stream_response(base, ...) = super(base.merge(@adaptive_response_metadata), ...)
+  def stream_response(env, base, ...) = super(env, base.merge(@adaptive_response_metadata), ...)
 end

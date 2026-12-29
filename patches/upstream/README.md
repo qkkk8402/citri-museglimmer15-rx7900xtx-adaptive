@@ -1,12 +1,18 @@
 # 上流 PR のバックポート
 
-基準は [engine.lock](../../engine.lock) の上流エンジン v0.5.1（`5436639`）です。現在ビルド時に適用する上流 PR のバックポートはありません。
+基準は [engine.lock](../../engine.lock) の上流エンジン v0.5.3（`a389dca`）です。
+
+| パッチ | 内容 | 取り込み元 |
+|---|---|---|
+| [37.patch](37.patch) | `muse_attention.comp` の 2-barrier 化＋V 共有（単トークン decode1 高速化） | [#37](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/37) (`7febf53`) |
+| [38.patch](38.patch) | Full-Attention prefill の 64-key（32-key×2 厳密 softmax）・16-head 化 | [#38](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/38) (`9be851c`) |
+| [40.patch](40.patch) | K の RMSNorm＋RoPE＋BF16/Q4 KV 書込を `op 35` に融合 | [#40](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/40) (`a866fb8`) |
 
 [scripts/engine-patches.sh](../../scripts/engine-patches.sh) の `upstream_prs` 順に適用します。ファイル名は PR 番号に `.patch` を付けます。
 
-以前にバックポートしていた PR #17・#20〜#23・#25（および GPU ゼロ初期化で代替された #24）は上流へ取り込まれたため撤去しました。
+以前にバックポートしていた PR #17・#20〜#23・#25・#35（および GPU ゼロ初期化で代替された #24）は上流へ取り込まれたため撤去しました。
 
-- v0.5.1 には #14 の動的3分割と #30〜#34 のカーネル変更が含まれています。
+- v0.5.3 には #14 の動的3分割、#30〜#34 のカーネル変更、および #35 を受けて採用されたペナルティ付きツリー検証（`e1df316`）が含まれています。
 - [#13](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/13) は未マージでクローズされました。adaptive で適用していた64行以上のゲート並列化は通常ビルドから外し、[従来の差分](../archive/prefill-gate-beside-13.patch)を保存しました。
 
 ## バックポートの運用方針

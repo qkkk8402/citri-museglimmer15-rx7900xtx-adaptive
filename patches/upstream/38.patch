@@ -1,7 +1,25 @@
-diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+From 9be851c8c5241cc1d8b10366cfafc974c6d9747d Mon Sep 17 00:00:00 2001
+From: qkkk8402 <124102281+qkkk8402@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:29:58 +0900
+Subject: [PATCH] Use 64-key 16-head prompt attention for full-cache prefill
+ batches
+
+---
+ .../engine/museglimmer15/rx7900xtx/shaders.mk |  11 +-
+ .../museglimmer15/rx7900xtx/muse_glimmer.rb   |  29 ++-
+ shaders/muse_pack_q16.comp                    |  19 ++
+ shaders/muse_prompt_attention_full64.comp     | 206 ++++++++++++++++++
+ test/muse_full_attention_test.rb              |  98 +++++++++
+ 5 files changed, 356 insertions(+), 7 deletions(-)
+ create mode 100644 shaders/muse_pack_q16.comp
+ create mode 100644 shaders/muse_prompt_attention_full64.comp
+ create mode 100644 test/muse_full_attention_test.rb
+
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+index 20be3e9..7ac82ee 100644
 --- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
 +++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
-@@ -16,8 +16,8 @@
+@@ -16,8 +16,8 @@ build/iq-tables.bin: build/iq-tables
  
  # The kernels Muse Glimmer loads (see lib/citri/engine/museglimmer15/rx7900xtx).
  SHADERS = decode_muse decode_muse_prompt dflash2_top16 muse_attention muse_attention_prompt muse_features \
@@ -12,7 +30,7 @@ diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engi
      muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_verify_rows_swiglu2 muse_verify_rows_swiglu4 muse_verify_rows_swiglu8 \
      muse_verify_swiglu prepare prepare_prompt prompt_attention qwen4_backbone_wmma qwen4_verify_partial \
      tile_matvec tile_prompt
-@@ -70,6 +70,9 @@
+@@ -70,6 +70,9 @@ build/muse_norm.spv: shaders/muse_norm.comp | build
  build/muse_norm_scalar.spv: shaders/muse_norm_scalar.comp | build
  	glslc --target-env=vulkan1.3 -O $< -o $@
  
@@ -22,7 +40,7 @@ diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engi
  build/muse_prompt_attention.spv: shaders/muse_prompt_attention.comp $(RELAX) | build
  	glslc --target-env=vulkan1.3 -O $< -o $@.strict
  	$(RUBY) $(RELAX) $@.strict $@
-@@ -82,6 +85,10 @@
+@@ -82,6 +85,10 @@ build/muse_prompt_attention_full.spv: shaders/muse_prompt_attention.comp $(RELAX
  	glslc --target-env=vulkan1.3 -DROLES -DFULL_CACHE -O $< -o $@.strict
  	$(RUBY) $(RELAX) $@.strict $@
  
@@ -33,10 +51,11 @@ diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engi
  build/muse_prompt_attention_full_short.spv: shaders/muse_prompt_attention.comp $(RELAX) | build
  	glslc --target-env=vulkan1.3 -DFULL_CACHE -O $< -o $@.strict
  	$(RUBY) $(RELAX) $@.strict $@
-diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index 358439d..d589b0e 100644
 --- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
 +++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
-@@ -189,7 +189,7 @@
+@@ -182,7 +182,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
        @words = (@words + 15) & ~15 unless @owner || @weights.key?(@layer ? "blk.#{@layer}.#{name}" : name)
        super
      end
@@ -45,79 +64,66 @@ diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri
      def variant_loader(shader) = WAVE32.include?(shader) ? :add_wave32_variant : super
      # Matrix prompt attention stages each K/V chunk for this many query heads.
      def prompt_attention_waves = 8
-@@ -449,6 +449,12 @@
+@@ -441,6 +441,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # are slower for short prompts late in a session, six is no faster.
      FULL_SPLITS = 3
      def matrix_prompt_attention? = (@batch % 16).zero? || @batch < 16
++    def full64_attention?(args) = matrix_prompt_attention? && args[10].zero? && @batch > 16 && (args[7] % 16).zero?
      def written_splits?(args) = args[10].zero? && @batch > 16 && matrix_prompt_attention?
-+    # Packing Q for the opt-in K64 kernel pays off at longer capacities.
-+    FULL64_MIN_CAPACITY = 32_768
-+    def full64_attention?(args)
-+      ENV['CITRI_FULL64'] == '1' && @capacity >= FULL64_MIN_CAPACITY &&
-+        matrix_prompt_attention? && args[10].zero? && @batch > 8 && (args[7] % 16).zero?
-+    end
      def prompt_split(args)
        positions = args[10].zero? ? @capacity : args[10]
-       short = args[10].zero? ? SHORT_FULL_SPLITS : SHORT_SPLITS
-@@ -478,6 +484,17 @@
+@@ -471,6 +472,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
        @gate_up_rows ||= {}
        @swiglu_stats ||= {}
        @verify_peaks = {}
++      @q16 ||= nil
 +      if @dispatches.any? { |k, _, a| k == 1 && full64_attention?(a) }
-+        @q16 ||= {}
 +        padded = (@batch + 15) & ~15
 +        need = padded * meta('attention.head_count') * (meta('attention.key_length') / 2)
-+        bucket = @batch > 16 ? :prefill : :short
-+        cur_buf, cur_words = @q16[bucket]
-+        if !cur_buf || need > cur_words
-+          reserve((-@words) % 4) # Cooperative matrix loads require 16-byte-aligned Q.
-+          @q16[bucket] = [reserve(need), need]
-+        end
++        @q16 = [reserve(need), need] if !@q16 || need > @q16.last
 +      end
        # Attention partials outlive this schedule's preparation: schedules
        # with the same stride and slot count (the verification widths, all
        # at sixteen slots) share them, and narrower prompt tails reuse the
-@@ -526,8 +543,17 @@
+@@ -519,8 +526,17 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
          q, k, v, _, pos, _, kvheads, repeat, _, _, ring, window = args
          heads_total = kvheads * repeat
          split = prompt_split(args)
+-        # Over a full cache, prompt batches and short ones have their own.
++        # Over a full cache with 16:1 GQA on prompt batches, use symmetric KEYS=64
++        # 16-head-per-WG attention reading pre-packed FP16 queries.
 +        use_full64 = full64_attention?(args)
++        q16_buf = use_full64 ? @q16.first : nil
 +        if use_full64
-+          q16 = @q16.fetch(@batch > 16 ? :prefill : :short).first
 +          padded = (@batch + 15) & ~15
-+          pack_params = [q, q16, heads_total, @batch, padded].fill(0, 5...16).pack('L16')
++          pack_params = [q, q16_buf, heads_total, @batch, padded].fill(0, 5...16).pack('L16')
 +          @prompt_dispatches << [prompt_kernel('muse_pack_q16'), pack_params, heads_total, padded / 16]
-+          q = q16
 +        end
-         # Over a full cache, prompt batches and short ones have their own.
          kernel = if !ring.zero? then prompt_attention_kernel
 +                 elsif use_full64 then 'muse_prompt_attention_full64'
                   elsif @batch <= 16 then 'muse_prompt_attention_full_short'
                   else 'muse_prompt_attention_full'
                   end
-@@ -543,8 +569,8 @@
+@@ -535,9 +551,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         end
          (0...@batch).step(slots) do |first|
            count = [slots, @batch-first].min
-           params = [q, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
+-          params = [q, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
 -          # Up to eight tokens, a wave covers two query heads.
 -          head_groups = heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
-+          # Up to eight tokens and in K64, a wave covers two query heads.
-+          head_groups = use_full64 ? heads_total/16 : heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
++          q_arg = use_full64 ? q16_buf : q
++          params = [q_arg, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
++          # Up to eight tokens, a wave covers two query heads; full64 covers 16 heads/WG.
++          head_groups = if use_full64 then heads_total / 16
++                        else heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
++                        end
            @prompt_dispatches << [kernel, params.fill(0, params.size...16).pack('L16'), [tiles, head_groups], (count+15)/16]
            # Op 31 merges a head's few splits in one workgroup. Short batches
            # (verification, the drafter) split 16 ways and keep op 13.
-diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
---- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
-+++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
-@@ -92,6 +92,7 @@
-       gate = @prompt_dispatches.pop
-       at = @prompt_dispatches.size
-       super
-+      at += 1 if full64_attention?(args) # Q packing must finish before attention starts.
-       @prompt_dispatches[at][4] = true
-       @prompt_dispatches.insert(at+1, gate)
-     end
-diff -ruN a/shaders/muse_pack_q16.comp b/shaders/muse_pack_q16.comp
---- a/shaders/muse_pack_q16.comp
+diff --git a/shaders/muse_pack_q16.comp b/shaders/muse_pack_q16.comp
+new file mode 100644
+index 0000000..fae02a0
+--- /dev/null
 +++ b/shaders/muse_pack_q16.comp
 @@ -0,0 +1,19 @@
 +#version 460
@@ -139,10 +145,12 @@ diff -ruN a/shaders/muse_pack_q16.comp b/shaders/muse_pack_q16.comp
 +        w[dst_base+r*64]=packFloat2x16(f16vec2(uintBitsToFloat(w[src]),uintBitsToFloat(w[src+1])));
 +    }
 +}
-diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_attention_full64.comp
---- a/shaders/muse_prompt_attention_full64.comp
+diff --git a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_attention_full64.comp
+new file mode 100644
+index 0000000..03c4449
+--- /dev/null
 +++ b/shaders/muse_prompt_attention_full64.comp
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,206 @@
 +#version 460
 +#extension GL_KHR_cooperative_matrix : require
 +#extension GL_KHR_memory_scope_semantics : require
@@ -152,26 +160,24 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 +#extension GL_EXT_shader_16bit_storage : require
 +#extension GL_EXT_control_flow_attributes : require
-+// Symmetric 2xQ Full-Attention with KEYS=64 and FP16 Q read from L0/L1 cache:
-+// - 8 waves32 (256 threads) cover 16 query heads = 1 entire K/V head per workgroup
-+//   (2 heads per wave, 16 tokens per tile).
-+// - Q is pre-packed as FP16 [head][padded_batch][64] (muse_pack_q16) and loaded
-+//   directly via L0/L1 cache; every Q load feeds 4 WMMAs (t=0..3) and every K/V
-+//   LDS load feeds 2 WMMAs (n=0..1).
-+// - Eliminates ROLES WEIGHTS LDS handoff, scoring/summing 25% barrier imbalance,
-+//   and halves barriers & online-softmax rescaling vs KEYS=32.
-+// - LDS strides and tile offsets are multiples of 16 bytes.
++// Symmetric 2xQ full-cache prompt attention with KEYS=64 and pre-packed FP16 Q:
++// - 8 wave32s (256 threads) cover 16 query heads = 1 entire K/V head per workgroup
++//   (2 heads per wave, 16 tokens per tile), avoiding the scoring/summing role
++//   imbalance and LDS weight round-trip of ROLES.
++// - Stages 64 keys and values per barrier pair and updates online softmax in
++//   two 32-key steps to preserve the existing accumulation order and rounding.
 +#define WAVES 8
 +#define KEYS 64
 +layout(local_size_x=32*WAVES) in;
 +layout(binding=0,std430) buffer Arena { uint w[]; };
 +layout(binding=0,std430) buffer FloatArena { float values[]; };
-+// q: 16-byte-aligned FP16 queries [head][padded_batch][64] (64 words per token).
-+// All other push constants match muse_prompt_attention.comp.
++// q: FP16 packed queries [head][padded_batch][64].
++// Other push constants match muse_prompt_attention.comp.
 +layout(push_constant) uniform Params { uint q,k,v,partial,pos,heads,kvheads,splits,split,ring,window,first,batch,noncausal,rope,seen; } p;
 +
 +#define DIM 128
 +#define MAT(T,U) coopmat<T,gl_ScopeSubgroup,16,16,U>
++// Keep strides multiples of 4 words (16 bytes) as required by Vulkan coopmat.
 +#define KEY_STRIDE ((DIM+8)/2)
 +#define VALUE_STRIDE ((KEYS+8)/2)
 +#define K_WORDS (KEYS*KEY_STRIDE)
@@ -179,10 +185,9 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +#define VALUES K_WORDS
 +shared uint staged[K_WORDS+V_WORDS];
 +
-+uint last, last_slot, split_end, batch_base, seen_rows;
++uint last, last_slot, split_end;
 +bool visible(uint slot,uint pos) {
 +    if(slot>=split_end) return false;
-+    if(p.seen!=0 && slot>=batch_base) return ((seen_rows>>(slot-batch_base))&1u)!=0;
 +    return slot<=pos || p.noncausal!=0;
 +}
 +
@@ -237,7 +242,7 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +    last_slot=last;
 +    uint top=0, bottom=0xffffffffu;
 +    for(uint r=0;r<16;r++) { uint at=w[p.pos+min(token0+r,p.batch-1)]; top=max(top,at); bottom=min(bottom,at); }
-+    // Match decode.comp op 13/op 31 dynamic split rounding (multiples of 32);
++    // Match decode.comp op 31 dynamic split rounding (multiples of 32);
 +    // visible() clamps at split_end so a trailing 32-key half-chunk is masked cleanly.
 +    uint size=p.split!=0 ? p.split : ((last_slot+p.splits)/p.splits+31)/32*32;
 +    uint begin=split*size, end=min(begin+size,last_slot+1);
@@ -262,12 +267,6 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +    barrier();
 +
 +    uint token_pos=w[p.pos+min(token0+column,p.batch-1)];
-+    if(p.seen!=0) {
-+        batch_base=w[p.pos];
-+        token_pos=w[p.rope+min(token0+column,p.batch-1)];
-+        seen_rows=w[p.seen+min(token0+column,p.batch-1)];
-+    }
-+
 +    float scale=inversesqrt(float(DIM));
 +    float mx[2]={-1.0/0.0,-1.0/0.0}, sum[2]={0.0,0.0};
 +    MAT(float,gl_MatrixUseAccumulator) acc[2][8];
@@ -302,43 +301,46 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +            }
 +        }
 +
-+        bool whole=chunk+KEYS-1<split_end && p.noncausal==0 && (p.seen==0 ? chunk+KEYS-1<=bottom : chunk+KEYS-1<batch_base);
-+        MAT(float16_t,gl_MatrixUseB) pt[8];
-+        [[unroll]] for(uint n=0;n<2;n++) {
-+            float local=-1.0/0.0;
-+            if(whole) {
-+                [[unroll]] for(uint t=0;t<4;t++) [[unroll]] for(uint i=0;i<8;i++) {
-+                    s[4*n+t][i]*=scale;
-+                    local=max(local,s[4*n+t][i]);
++        [[unroll]] for(uint half_k=0;half_k<2;half_k++) {
++            uint kbase=chunk+32*half_k;
++            if(kbase>=end) break;
++            bool whole=kbase+31<split_end && p.noncausal==0 && kbase+31<=bottom;
++            MAT(float16_t,gl_MatrixUseB) pt[4];
++            [[unroll]] for(uint n=0;n<2;n++) {
++                float local=-1.0/0.0;
++                [[unroll]] for(uint th=0;th<2;th++) {
++                    uint t=2*half_k+th;
++                    [[unroll]] for(uint i=0;i<8;i++) {
++                        float x=(whole || visible(chunk+16*t+2*i+half_row,token_pos)) ? s[4*n+t][i]*scale : -1.0/0.0;
++                        s[4*n+t][i]=x;
++                        local=max(local,x);
++                    }
 +                }
-+            } else {
-+                [[unroll]] for(uint t=0;t<4;t++) [[unroll]] for(uint i=0;i<8;i++) {
-+                    float x=visible(chunk+16*t+2*i+half_row,token_pos) ? s[4*n+t][i]*scale : -1.0/0.0;
-+                    s[4*n+t][i]=x;
-+                    local=max(local,x);
++                float next=max(mx[n],max(local,subgroupShuffleXor(local,16)));
++                float factor=mx[n]==-1.0/0.0 ? 0.0 : exp(mx[n]-next);
++                float total=0, top_score=next==-1.0/0.0 ? 0.0 : next;
++                [[unroll]] for(uint th=0;th<2;th++) {
++                    uint t=2*half_k+th;
++                    [[unroll]] for(uint i=0;i<8;i++) {
++                        float f=exp(s[4*n+t][i]-top_score);
++                        total+=f;
++                        float other=subgroupShuffleXor(f,16);
++                        f16vec2 two=unpackFloat2x16(packFloat2x16(f16vec2(half_row==0 ? f : other,half_row==0 ? other : f)));
++                        pt[2*n+th][2*i]=two.x;
++                        pt[2*n+th][2*i+1]=two.y;
++                    }
 +                }
++                sum[n]=sum[n]*factor+total+subgroupShuffleXor(total,16);
++                mx[n]=next;
++                if(!subgroupAll(factor==1.0)) [[unroll]] for(uint d=0;d<8;d++) acc[n][d]=acc[n][d]*factor;
 +            }
-+            float next=max(mx[n],max(local,subgroupShuffleXor(local,16)));
-+            float factor=mx[n]==-1.0/0.0 ? 0.0 : exp(mx[n]-next);
-+            float total=0, top_score=next==-1.0/0.0 ? 0.0 : next;
-+            [[unroll]] for(uint t=0;t<4;t++) [[unroll]] for(uint i=0;i<8;i++) {
-+                float f=exp(s[4*n+t][i]-top_score);
-+                total+=f;
-+                float other=subgroupShuffleXor(f,16);
-+                f16vec2 two=unpackFloat2x16(packFloat2x16(f16vec2(half_row==0 ? f : other,half_row==0 ? other : f)));
-+                pt[4*n+t][2*i]=two.x;
-+                pt[4*n+t][2*i+1]=two.y;
-+            }
-+            sum[n]=sum[n]*factor+total+subgroupShuffleXor(total,16);
-+            mx[n]=next;
-+            if(!subgroupAll(factor==1.0)) [[unroll]] for(uint d=0;d<8;d++) acc[n][d]=acc[n][d]*factor;
-+        }
-+
-+        [[unroll]] for(uint t=0;t<4;t++) {
-+            [[unroll]] for(uint d=0;d<8;d++) {
-+                MAT(float16_t,gl_MatrixUseA) a;
-+                coopMatLoad(a,staged,VALUES+16*d*VALUE_STRIDE+8*t,VALUE_STRIDE,gl_CooperativeMatrixLayoutRowMajor);
-+                [[unroll]] for(uint n=0;n<2;n++) acc[n][d]=coopMatMulAdd(a,pt[4*n+t],acc[n][d]);
++            [[unroll]] for(uint th=0;th<2;th++) {
++                uint t=2*half_k+th;
++                [[unroll]] for(uint d=0;d<8;d++) {
++                    MAT(float16_t,gl_MatrixUseA) a;
++                    coopMatLoad(a,staged,VALUES+16*d*VALUE_STRIDE+8*t,VALUE_STRIDE,gl_CooperativeMatrixLayoutRowMajor);
++                    [[unroll]] for(uint n=0;n<2;n++) acc[n][d]=coopMatMulAdd(a,pt[2*n+th],acc[n][d]);
++                }
 +            }
 +        }
 +    }
@@ -355,3 +357,110 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +        }
 +    }
 +}
+diff --git a/test/muse_full_attention_test.rb b/test/muse_full_attention_test.rb
+new file mode 100644
+index 0000000..7f5d627
+--- /dev/null
++++ b/test/muse_full_attention_test.rb
+@@ -0,0 +1,98 @@
++require 'minitest/autorun'
++require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier'
++
++class MuseFullAttentionTest < Minitest::Test
++  class Schedule < Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifierGraph
++    def initialize(batch, capacity)
++      @batch, @capacity = batch, capacity
++      @q16 = [2000, 1_048_576]
++      @prompt_dispatches = []
++      @prompt_kernels = {}
++      @prompt_partials = {}
++      @partial_slots = {}
++      @gates_beside_attention = {}
++      @rope, @seen = 700, 701
++      @ops = []
++      @kernels = []
++    end
++
++    attr_reader :prompt_dispatches, :ops
++
++    def prompt_kernel(name, formats = nil)
++      @prompt_kernels[[name, formats]] ||= begin
++        id = @kernels.size
++        @kernels << [name, formats]
++        id
++      end
++    end
++
++    def kernel_name(id) = @kernels.fetch(id).first
++
++    def prompt_op(kernel, groups, args, first, count)
++      @ops << [kernel, groups, args, first, count]
++    end
++
++    def run_schedule(args, heads:, merge:)
++      stride = prompt_partial_stride(args)
++      slots = prompt_partial_slots(stride)
++      partial = 50_000
++      @prompt_partials[[stride, slots]] = partial
++      @partial_slots[partial] = slots
++      schedule_prompt_attention([1, heads / 8], args, heads, merge)
++    end
++  end
++
++  def attention_args(kvheads: 2, repeat: 16, ring: 0)
++    [100, 200, 300, 0, 400, 128, kvheads, repeat, 1, 1, ring, 0]
++  end
++
++  def merge_args
++    [13, 0, 500, 600, 128, 400, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
++  end
++
++  def test_full64_selected_for_16_to_1_gqa_prefill_batches_only
++    s512 = Schedule.new(512, 70_000)
++    assert s512.send(:full64_attention?, attention_args(kvheads: 2, repeat: 16, ring: 0))
++    refute s512.send(:full64_attention?, attention_args(kvheads: 2, repeat: 16, ring: 2560))
++    refute s512.send(:full64_attention?, attention_args(kvheads: 4, repeat: 8, ring: 0))
++
++    [8, 16].each do |w|
++      sw = Schedule.new(w, 70_000)
++      refute sw.send(:full64_attention?, attention_args(kvheads: 2, repeat: 16, ring: 0))
++    end
++    [128, 256, 384, 512].each do |w|
++      sw = Schedule.new(w, 70_000)
++      assert sw.send(:full64_attention?, attention_args(kvheads: 2, repeat: 16, ring: 0))
++    end
++  end
++
++  def test_prefill_dispatches_pack_q16_before_full64_with_16_heads_per_wg
++    s = Schedule.new(512, 70_000)
++    s.run_schedule(attention_args, heads: 32, merge: merge_args)
++
++    names = s.prompt_dispatches.map { |d| s.kernel_name(d[0]) }
++    assert_equal %w[muse_pack_q16 muse_prompt_attention_full64], names
++
++    pack, attn = s.prompt_dispatches
++    pack_params = pack[1].unpack('L5')
++    assert_equal [100, 2000, 32, 512, 512], pack_params
++    assert_equal [32, 32], pack[2, 2]
++
++    attn_params = attn[1].unpack('L14')
++    assert_equal 2000, attn_params[0]
++    assert_equal [3, 2], attn[2]
++    assert_equal 32, attn[3]
++    assert_equal 1, s.ops.size
++    assert_equal 31, s.ops.first[2][0]
++  end
++
++  def test_short_verification_keeps_full_short_without_q16_pack
++    s = Schedule.new(16, 70_000)
++    s.run_schedule(attention_args, heads: 32, merge: merge_args)
++
++    names = s.prompt_dispatches.map { |d| s.kernel_name(d[0]) }
++    assert_equal %w[muse_prompt_attention_full_short], names
++    assert_equal 100, s.prompt_dispatches.first[1].unpack1('L')
++    assert_equal [48, 4], s.prompt_dispatches.first[2]
++  end
++end
+-- 
+2.53.0
+

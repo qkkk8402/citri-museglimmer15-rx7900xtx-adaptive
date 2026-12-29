@@ -40,7 +40,6 @@ args=(ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -r
 ruby3.3 --disable-gems -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" test/engine_identity.rb
 "${args[@]}" -I"${minitest[0]}" test/vision.rb
 "${args[@]}" test/adaptive.rb
-"${args[@]}" test/full64.rb
 "${args[@]}" test/tails.rb
 if [[ ${TEST_CVEC:-0} == 1 ]]; then
     "${args[@]}" test/quant.rb

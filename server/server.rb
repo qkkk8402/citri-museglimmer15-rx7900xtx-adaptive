@@ -17,7 +17,7 @@ class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
   def call(env)
     path = env['PATH_INFO']
     return super unless %w[/tokenize /apply-template].include?(path)
-    return openai_error(405, 'Use POST') unless env['REQUEST_METHOD'] == 'POST'
+    return openai_error(env, 405, 'Use POST') unless env['REQUEST_METHOD'] == 'POST'
     data = JSON.parse(env.fetch('rack.input').read)
     raise ArgumentError, 'expected a JSON object' unless data.is_a?(Hash)
     if path == '/tokenize'
@@ -31,7 +31,7 @@ class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
     end
     [200, {'content-type'=>'application/json'}, [JSON.generate(result)]]
   rescue ArgumentError, JSON::ParserError => e
-    openai_error(400, e.message)
+    openai_error(env, 400, e.message)
   end
 
   # Citri upstream accepts only auto/none. Restrict its tool list for a

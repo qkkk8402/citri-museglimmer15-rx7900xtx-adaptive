@@ -24,7 +24,9 @@
 
 ## ツリー検証
 
-adaptive の既定は上流の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。サンプリングのペナルティがある場合は直列候補を使います。検証幅には先頭の起点を含みます。
+adaptive の既定は上流の best-first です。候補の確率と深さ、検証コストから枝と幅を選びます。presence penalty や repetition penalty を指定した場合にも、各枝に沿った履歴でペナルティを計算してツリー検証を行います。検証幅には先頭の起点を含みます。
+
+設定に旧 `--opt penalty-tree` や `CITRI_PENALTY_TREE` があれば削除してください。以前の直列経路と比べ、ペナルティ使用時は同じシードでも生成結果が変わる場合があります。
 
 ```bash
 CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
@@ -38,7 +40,7 @@ CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 
 ### 生成設定
 
-v0.5.1 では標準の prefill スケジュールを使います。旧 #13 の64行以上のゲート並列化を通常ビルドから外したため、`CITRI_BACKPORTS` と `CITRI_GATE_BESIDE` は設定不要です。
+v0.5.3 では標準の prefill スケジュール（バックポート #38 の 64-key prefill を含む）を使います。旧 #13 の64行以上のゲート並列化は通常ビルドから外しているため、`CITRI_BACKPORTS` と `CITRI_GATE_BESIDE` は設定不要です。旧 `--opt full64`（`CITRI_FULL64`）も #38 へ置き換えて廃止しました。
 
 リクエストで `reasoning_effort` と `temperature` を省略すると、上流の既定値（`xhigh` と GGUF の温度）を使います。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
 
@@ -69,7 +71,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 
 | フィールド | 内容 |
 |---|---|
-| `engine` | バージョン付きのエンジン名（例 `citri/0.5.1`） |
+| `engine` | バージョン付きのエンジン名（例 `citri/0.5.3`） |
 | `engine_version` | ビルド済みの上流エンジンのバージョン番号 |
 | `engine_revision` | ビルド済みの上流エンジンのコミット |
 | `adaptive_revision` | サーバーが参照するadaptiveのGitコミット。Gitで取得できるときのみ表示し、追跡済みファイルに変更がある場合は `-dirty` を付ける |
@@ -82,7 +84,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 ```json
 {
   "engine_options": {
-    "opt_in": {"penalty-tree": true, "full64": false},
+    "opt_in": {},
     "cvec": false,
     "verification_mode": "adaptive",
     "verify_rows": true,
@@ -91,7 +93,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 }
 ```
 
-- `opt_in` には、`./serve.sh --help` に載る独自パッチを `--opt` と同じ名前で表示します。CLIと環境変数の優先順位を反映した値で、未指定のパッチは `false` です。Full64などの適用条件や、個々のリクエストで選ばれたカーネルはこの値からは分かりません。
+- `opt_in` には、`./serve.sh --help` に載る独自パッチを `--opt` と同じ名前で表示します。CLIと環境変数の優先順位を反映した値で、未指定のパッチは `false` です。現行構成では既定オフのオプトインパッチを登録していないため `{}` になります。
 - `verification_mode` は8行に制限する設定で `fixed8`、通常は `adaptive` です。`verify_rows` は行単位の検証カーネルの設定です。
 - `gpu_wait` は上流の待機方針を使う `auto` と、ブロッキング待機に切り替える `blocking` のどちらかです。
 - 制御ベクトルを読み込んだときは `cvec` が `true` になります。単独起動時の `GET /props` には、追加で `cvec` オブジェクトに方式、強度、適用レイヤーの一覧が入ります。
