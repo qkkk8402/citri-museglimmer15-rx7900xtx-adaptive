@@ -65,6 +65,17 @@ curl http://127.0.0.1:18653/v1/chat/completions \
   -d '{"model":"muse-glimmer-1.5-30b","temperature":0,"reasoning_effort":"low","max_tokens":512,"messages":[{"role":"user","content":"Pythonで二分探索を実装してください。"}]}'
 ```
 
+`/v1/chat/completions` と `/v1/completions` の応答には、利用中のエンジンを識別するフィールドが含まれます。ストリーミングでは通常のJSONチャンクに同じ情報が付きます。
+
+| フィールド | 内容 |
+|---|---|
+| `engine` | バージョン付きのエンジン名（例 `citri/0.5.1`） |
+| `engine_version` | ビルド済みの上流エンジンのバージョン番号 |
+| `engine_revision` | ビルド済みの上流エンジンのコミット |
+| `adaptive_revision` | サーバーが参照するadaptiveのGitコミット。Gitで取得できるときのみ表示し、追跡済みファイルに変更がある場合は `-dirty` を付ける |
+
+既存のモデルID `muse-glimmer-1.5-30b` は引き続き `model` に入ります。単独起動時は `GET /props` でもエンジン情報を確認できます。
+
 サーバーはツール呼び出しを返します。ツールはクライアント側で実行します。模擬ツールによる確認では、起動直後のサーバーに対して `python3 tools/bench-agent.py` を実行します。在庫照会、注文追跡、複数商品の合計について、ツール名、引数、最終回答、所要時間、再利用トークン数を確認します。模擬ツールはローカルの固定データを使います。
 
 ## pi-comfy-handoff と併用する

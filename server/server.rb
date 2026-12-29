@@ -3,11 +3,14 @@ require_relative 'vision'
 require 'rack'
 require 'rackup'
 require 'citri/engine/museglimmer15/rx7900xtx'
+require_relative 'engine_identity'
 
 
 class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
+  include AdaptiveEngineIdentity
+
   def properties
-    super.merge(engine: 'citri', draft: File.basename(@draft), prefill_batch: MuseGlimmer::RING_SLACK,
+    super.merge(draft: File.basename(@draft), prefill_batch: MuseGlimmer::RING_SLACK,
                 kv: {sliding: 'bf16-as-f16', full: 'asymmetric-q4'})
   end
 
