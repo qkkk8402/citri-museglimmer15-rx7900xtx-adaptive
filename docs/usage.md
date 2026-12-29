@@ -36,19 +36,11 @@ CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 
 短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。
 
-### UD-Q4 のバックポートと生成設定
+### 生成設定
 
-切り替えを初めて使う前に `./build.sh` で再ビルドします。PR #17・#20〜#25（および GPU 側ゼロ初期化）は上流へ取り込まれたため常時有効となり、バックポート切り替えは未収録の PR #13 のみです。`./serve.sh` の `CITRI_BACKPORTS` は既定で `1` です。個別に `0` または `1` を指定すると一括設定より優先されます。
-
-| PR | 環境変数 | `1` の動作 |
-|---|---|---|
-| #13 | `CITRI_GATE_BESIDE` | 64行以上の prefill で attention とゲート射影を並列実行 |
+v0.5.1 では標準の prefill スケジュールを使います。旧 #13 の64行以上のゲート並列化を通常ビルドから外したため、`CITRI_BACKPORTS` と `CITRI_GATE_BESIDE` は設定不要です。
 
 リクエストで `reasoning_effort` と `temperature` を省略すると、上流の既定値（`xhigh` と GGUF の温度）を使います。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
-
-```bash
-CITRI_BACKPORTS=0 ./serve.sh --quant Q4_K_XL
-```
 
 ### オプトインの独自最適化パッチ（`--opt`）
 

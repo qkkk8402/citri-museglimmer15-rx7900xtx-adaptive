@@ -1,6 +1,6 @@
 --- a/norm_scalar.comp
 +++ b/norm_scalar.comp
-@@ -25,13 +25,15 @@
+@@ -26,13 +26,15 @@
  // Prompt rows (verification windows, the drafter's block): workgroup row y
  // is token row y, and the token-local operands advance by their strides.
  // packed: unless 0, the activations of this many tokens lie together at qx
@@ -14,54 +14,39 @@
  #define MAX_PARTS 8
  #define MAX_BLOCKS 256
  shared float block_sum[MAX_BLOCKS], block_peak[MAX_BLOCKS];
-+shared float control_sum[16];
++shared float control_sum[gl_WorkGroupSize.x / 64];
  
- float readf(uint at) { return uintBitsToFloat(w[at]); }
- // Round to FP16 precision with ties to even, as decode.comp's half_rtne.
-@@ -95,14 +97,28 @@
-         inv=inversesqrt(reduce_blocks(blocks).x/float(p.width)+uintBitsToFloat(p.post_eps));
+ // Four loads where the operand is not aligned to 16 bytes.
+ vec4 read4(uint base, uint off) {
+@@ -115,11 +117,31 @@
+         barrier();
+         inv=inversesqrt(fma(reduce_blocks(blocks).x,1.0/float(p.width),uintBitsToFloat(p.post_eps)));
      }
-     [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
--        uint at=1024*k+tid;
-         float y=x[k];
-         if(p.branch!=0) y+=v[k]*inv;
-         v[k]=y;
--        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*weight[k]),32);
--        if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
-     }
--    barrier();
-+    if(p.control!=0) {
-+        float direction[MAX_PARTS], local=0;
++    bool steer=p.control!=0 && gl_SubgroupSize==64;
++    float coefficient=0;
++    if(steer) {
++        float local_dot=0;
 +        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
-+            uint at=1024*k+tid;
-+            direction[k]=at<p.width ? readf(p.control+at) : 0.0;
-+            if(at<p.width) local+=v[k]*direction[k];
++            uint off=1024*k+4*tid;
++            // Ignore the replicated input quads beyond the end of the row.
++            if(off>=p.width) break;
++            vec4 y=x[k];
++            if(p.branch!=0) y=fma(v[k],vec4(inv),y);
++            local_dot+=dot(y,read4(p.control,off));
 +        }
-+        float wave=subgroupAdd(local);
-+        if((tid&63u)==0) control_sum[tid>>6]=wave;
++        float wave_dot=subgroupAdd(local_dot);
++        if(gl_SubgroupInvocationID==0) control_sum[gl_SubgroupID]=wave_dot;
 +        barrier();
-+        float dot=0;
-+        [[unroll]] for(uint i=0;i<16;i++) dot+=control_sum[i];
-+        float coefficient=dot*readf(p.control+p.width);
-+        [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
-+            uint at=1024*k+tid;
-+            if(at<p.width) v[k]-=coefficient*direction[k];
-+        }
++        float row_dot=0;
++        [[unroll]] for(uint wave=0;wave<gl_WorkGroupSize.x/64;wave++) row_dot+=control_sum[wave];
++        coefficient=row_dot*uintBitsToFloat(w[p.control+p.width]);
 +    }
-     // Without qx, the unit is a residual addition: it writes the sum only.
-     if(p.qx==0) {
-         [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
-@@ -111,6 +127,13 @@
-         }
-         return;
-     }
-+    [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
-+        uint at=1024*k+tid;
-+        float y=v[k];
-+        float ss=subgroupClusteredAdd(y*y,32), peak=subgroupClusteredMax(abs(y*weight[k]),32);
-+        if(head && at<p.width) block_sum[at/32]=ss, block_peak[at/32]=peak;
-+    }
-+    barrier();
-     vec2 stats=reduce_blocks(blocks);
-     float inverse=p.eps!=0 ? inversesqrt(stats.x/float(p.width)+uintBitsToFloat(p.eps)) : 1.0;
-     float scale=half_rtne(max(inverse*stats.y/127.0,1.0/16777216.0))+poison;
+     [[unroll]] for(uint k=0;k<MAX_PARTS;k++) {
+         uint off=1024*k+4*tid;
+         if(1024*k>=p.width) break;
+         vec4 y=x[k];
+         if(p.branch!=0) y=fma(v[k],vec4(inv),y);
++        if(steer && off<p.width) y-=coefficient*read4(p.control,off);
+         v[k]=y;
+         precise vec4 y2=y*y;
+         vec4 aw=abs(y*wt[k]);

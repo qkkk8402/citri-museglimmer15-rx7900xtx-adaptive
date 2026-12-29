@@ -29,10 +29,6 @@ Start a local Muse Glimmer 1.5 API server.
   --control-vector-scaled FILE:SCALE
   --control-vector-layer-range FIRST LAST
   -h, --help            Show this help
-
-Generation settings (0 or 1, default 1):
-  CITRI_BACKPORTS       Default for backported PR #13
-  CITRI_GATE_BESIDE     Overlap prefill attention and gate (64+ rows)
 EOF
     if (( ${#local_opt_patches[@]} > 0 )); then
         printf '\nOpt-in local patches (default off; enable via --opt NAME[,...] or --opt all):\n'
@@ -156,13 +152,6 @@ case "${VISION-auto}" in
     auto|gpu|cpu|off) ;;
     *) argument_error 'VISION must be auto, gpu, cpu or off' ;;
 esac
-# Individual switches take precedence over the common backport default.
-export CITRI_BACKPORTS=${CITRI_BACKPORTS:-1}
-for setting in CITRI_BACKPORTS CITRI_GATE_BESIDE; do
-    value=${!setting:-$CITRI_BACKPORTS}
-    [[ $value == 0 || $value == 1 ]] || argument_error "$setting must be 0 or 1"
-    export "$setting=$value"
-done
 for entry in "${local_opt_patches[@]}"; do
     IFS=: read -r _ _ env_var _ <<< "$entry"
     value=${!env_var:-0}

@@ -2,7 +2,7 @@
 class Citri::Engine::MuseGlimmer15::RX7900XTX
   def self.check_full64_guard!
     raise 'unexpected FULL64_MIN_CAPACITY' unless MuseGlimmer::FULL64_MIN_CAPACITY == 32_768
-    raise 'unexpected FULL64_SPLITS' unless MuseGlimmer::FULL64_SPLITS == 3
+    raise 'unexpected stock FULL_SPLITS' unless MuseGlimmer::FULL_SPLITS == 3
 
     mk = lambda do |capacity, batch|
       g = MuseGlimmer.allocate
@@ -18,19 +18,21 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     old = ENV['CITRI_FULL64']
     begin
-      # 1. Default off / '0' / 'force' (removed) must all stay disabled even at 70,000
+      # A wide full-cache batch always uses the stock three dynamic splits.
       [nil, '0', 'force'].each do |val|
         ENV['CITRI_FULL64'] = val
         g = mk.call(70_000, 512)
         raise "expected full64 off for CITRI_FULL64=#{val.inspect}" if g.send(:full64_attention?, full_args)
+        raise 'expected three stock dynamic splits' unless g.send(:written_splits?, full_args) &&
+                                                          g.send(:prompt_tiles, full_args) == 3
       end
 
       # 2. Capacity boundary: 32,767 MUST stay off; 32,768 MUST turn on
       ENV['CITRI_FULL64'] = '1'
       g_below = mk.call(32_767, 512)
       raise '32,767 must not enable full64' if g_below.send(:full64_attention?, full_args)
-      raise "32,767 tiles expected 4, got #{g_below.send(:prompt_tiles, full_args)}" unless g_below.send(:prompt_tiles, full_args) == 4
-      raise '32,767 must not use written_splits' if g_below.send(:written_splits?, full_args)
+      raise '32,767 must use three stock dynamic splits' unless g_below.send(:written_splits?, full_args) &&
+                                                                g_below.send(:prompt_tiles, full_args) == 3
 
       g_at = mk.call(32_768, 512)
       raise '32,768 must enable full64 for batch=512' unless g_at.send(:full64_attention?, full_args)

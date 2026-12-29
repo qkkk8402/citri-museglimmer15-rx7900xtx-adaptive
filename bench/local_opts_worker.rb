@@ -33,8 +33,7 @@ res = {
   'mode' => mode, 'tag' => tag, 'profile' => profile,
   'env' => {
     'CITRI_FULL64' => ENV['CITRI_FULL64'] || '0',
-    'CITRI_PENALTY_TREE' => ENV['CITRI_PENALTY_TREE'] || '0',
-    'CITRI_GATE_BESIDE' => ENV['CITRI_GATE_BESIDE'] || '1'
+    'CITRI_PENALTY_TREE' => ENV['CITRI_PENALTY_TREE'] || '0'
   }
 }
 

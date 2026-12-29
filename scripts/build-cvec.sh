@@ -10,7 +10,7 @@ src=build/engine/shaders
 prepare_cvec_shaders "$src" work/cvec
 for suffix in '' _prompt; do
     out="build/optimized/project$suffix.spv"
-    glslc -I"$src" --target-env=vulkan1.3 -DMUSE ${suffix:+-DPROMPT} -O work/cvec/project.comp -o "$out"
+    glslc -I"$src" --target-env=vulkan1.3 ${suffix:+-DPROMPT} -O work/cvec/project.comp -o "$out"
     spirv-val --target-env vulkan1.3 "$out"
 done
 glslc -I"$src" --target-env=vulkan1.3 -O work/cvec/norm_scalar.comp -o build/optimized/muse_norm_scalar_project.spv

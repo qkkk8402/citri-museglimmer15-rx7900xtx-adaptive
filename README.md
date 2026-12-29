@@ -18,7 +18,7 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 
 ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト) ・ [上流の更新手順](docs/usage.md#上流エンジンとコアの更新)
 
-使用する上流エンジンと Citri コアのコミットは [engine.lock](engine.lock)・[core.lock](core.lock) で固定し、[未収録の上流 PR](patches/upstream/README.md) と [独自パッチ](patches/local/README.md) のみを適用します。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
+上流エンジン v0.5.1 と Citri コア v0.2.2 を [engine.lock](engine.lock)・[core.lock](core.lock) で固定しています。現在の構成には [独自パッチ](patches/local/README.md) を適用します。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
 
 ## 起動
 

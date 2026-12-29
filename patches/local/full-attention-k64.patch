@@ -1,6 +1,6 @@
 diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
---- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk	2026-12-28 16:54:11.000000000 +0900
-+++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk	2026-12-29 03:30:47.342295496 +0900
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
 @@ -16,8 +16,8 @@
  
  # The kernels Muse Glimmer loads (see lib/citri/engine/museglimmer15/rx7900xtx).
@@ -34,9 +34,9 @@ diff -ruN a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engi
  	glslc --target-env=vulkan1.3 -DFULL_CACHE -O $< -o $@.strict
  	$(RUBY) $(RELAX) $@.strict $@
 diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
---- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb	2026-12-29 03:30:47.332069788 +0900
-+++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb	2026-12-29 03:30:47.352841233 +0900
-@@ -193,7 +193,7 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -189,7 +189,7 @@
        @words = (@words + 15) & ~15 unless @owner || @weights.key?(@layer ? "blk.#{@layer}.#{name}" : name)
        super
      end
@@ -45,117 +45,80 @@ diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri
      def variant_loader(shader) = WAVE32.include?(shader) ? :add_wave32_variant : super
      # Matrix prompt attention stages each K/V chunk for this many query heads.
      def prompt_attention_waves = 8
-@@ -445,6 +445,11 @@
-     # gets 192 (96 for up to eight rows, whose workgroups take twice the
-     # heads): 32 splits left processors idle, and 72 cost more to merge.
-     FULL_SPLIT = 8192
-+    # Opt-in symmetric KEYS=64 L1-cached-Q full-attention (CITRI_FULL64=1):
-+    # uses 3 dynamic splits (192 WGs = 2x96 CUs on RX 7900 XTX) and is guarded
-+    # to capacity >= 32,768 so small contexts do not pay extra partial/Q16 VRAM.
-+    FULL64_SPLITS = 3
-+    FULL64_MIN_CAPACITY = 32_768
-     SHORT_SPLITS = 32
-     SHORT_FULL_SPLITS = 48
-     # A full cache longer than FULL_SPLITS fixed splits (262,144 positions)
-@@ -453,8 +458,15 @@
-     # leave room for fewer prompt rows per pass.
-     FULL_SPLITS = 32
+@@ -449,6 +449,12 @@
+     FULL_SPLITS = 3
      def matrix_prompt_attention? = (@batch % 16).zero? || @batch < 16
--    def written_splits?(args) = args[10].zero? && @batch > 16 && matrix_prompt_attention? &&
--                                (@capacity + FULL_SPLIT - 1) / FULL_SPLIT > FULL_SPLITS
+     def written_splits?(args) = args[10].zero? && @batch > 16 && matrix_prompt_attention?
++    # Packing Q for the opt-in K64 kernel pays off at longer capacities.
++    FULL64_MIN_CAPACITY = 32_768
 +    def full64_attention?(args)
 +      ENV['CITRI_FULL64'] == '1' && @capacity >= FULL64_MIN_CAPACITY &&
 +        matrix_prompt_attention? && args[10].zero? && @batch > 8 && (args[7] % 16).zero?
 +    end
-+    def written_splits?(args)
-+      return true if @batch > 16 && full64_attention?(args)
-+      args[10].zero? && @batch > 16 && matrix_prompt_attention? &&
-+        (@capacity + FULL_SPLIT - 1) / FULL_SPLIT > FULL_SPLITS
-+    end
      def prompt_split(args)
        positions = args[10].zero? ? @capacity : args[10]
        short = args[10].zero? ? SHORT_FULL_SPLITS : SHORT_SPLITS
-@@ -463,6 +475,7 @@
-       matrix_prompt_attention? ? FULL_SPLIT : PROMPT_TILE
-     end
-     def prompt_tiles(args)
-+      return FULL64_SPLITS if @batch > 16 && full64_attention?(args)
-       return FULL_SPLITS if written_splits?(args)
-       ((args[10].zero? ? @capacity : args[10]) + prompt_split(args) - 1) / prompt_split(args)
-     end
-@@ -485,6 +498,14 @@
+@@ -478,6 +484,17 @@
        @gate_up_rows ||= {}
        @swiglu_stats ||= {}
        @verify_peaks = {}
-+      @q16 ||= {}
 +      if @dispatches.any? { |k, _, a| k == 1 && full64_attention?(a) }
++        @q16 ||= {}
 +        padded = (@batch + 15) & ~15
 +        need = padded * meta('attention.head_count') * (meta('attention.key_length') / 2)
 +        bucket = @batch > 16 ? :prefill : :short
 +        cur_buf, cur_words = @q16[bucket]
-+        @q16[bucket] = [reserve(need), need] if !cur_buf || need > cur_words
++        if !cur_buf || need > cur_words
++          reserve((-@words) % 4) # Cooperative matrix loads require 16-byte-aligned Q.
++          @q16[bucket] = [reserve(need), need]
++        end
 +      end
        # Attention partials outlive this schedule's preparation: schedules
        # with the same stride and slot count (the verification widths, all
        # at sixteen slots) share them, and narrower prompt tails reuse the
-@@ -534,7 +555,15 @@
+@@ -526,8 +543,17 @@
+         q, k, v, _, pos, _, kvheads, repeat, _, _, ring, window = args
          heads_total = kvheads * repeat
          split = prompt_split(args)
-         # Over a full cache, prompt batches and short ones have their own.
 +        use_full64 = full64_attention?(args)
-+        q16_buf = use_full64 ? @q16.fetch(@batch > 16 ? :prefill : :short).first : nil
 +        if use_full64
++          q16 = @q16.fetch(@batch > 16 ? :prefill : :short).first
 +          padded = (@batch + 15) & ~15
-+          pack_params = [q, q16_buf, heads_total, @batch, padded].fill(0, 5...16).pack('L16')
++          pack_params = [q, q16, heads_total, @batch, padded].fill(0, 5...16).pack('L16')
 +          @prompt_dispatches << [prompt_kernel('muse_pack_q16'), pack_params, heads_total, padded / 16]
++          q = q16
 +        end
+         # Over a full cache, prompt batches and short ones have their own.
          kernel = if !ring.zero? then prompt_attention_kernel
 +                 elsif use_full64 then 'muse_prompt_attention_full64'
                   elsif @batch <= 16 then 'muse_prompt_attention_full_short'
                   else 'muse_prompt_attention_full'
                   end
-@@ -542,16 +571,17 @@
-         collect = merge.dup
-         collect[1], collect[6], collect[7] = partial, tiles, split
-         if @batch <= 16 || written_splits?(args)
--          # Short batches, and long full caches, size their splits from the
--          # batch's last position.
-+          # Short batches, and full64 / long full caches, size their splits from
-+          # the batch's last position.
-           split = 0
-           collect[7], collect[11], collect[12], collect[13] = 1, 1, pos+@batch-1, ring
-         end
+@@ -543,8 +569,8 @@
          (0...@batch).step(slots) do |first|
            count = [slots, @batch-first].min
--          params = [q, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
+           params = [q, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
 -          # Up to eight tokens, a wave covers two query heads.
 -          head_groups = heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
-+          q_arg = use_full64 ? q16_buf : q
-+          params = [q_arg, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *branch_words]
-+          # Up to eight tokens, a wave covers two query heads; full64 covers 16 heads/WG.
++          # Up to eight tokens and in K64, a wave covers two query heads.
 +          head_groups = use_full64 ? heads_total/16 : heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
            @prompt_dispatches << [kernel, params.fill(0, params.size...16).pack('L16'), [tiles, head_groups], (count+15)/16]
            # Op 31 merges a head's few splits in one workgroup. Short batches
            # (verification, the drafter) split 16 ways and keep op 13.
 diff -ruN a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
---- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb	2026-12-29 03:30:47.332400689 +0900
-+++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb	2026-12-29 03:30:47.344403601 +0900
-@@ -94,8 +94,10 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -92,6 +92,7 @@
        gate = @prompt_dispatches.pop
        at = @prompt_dispatches.size
        super
--      @prompt_dispatches[at][4] = true
--      @prompt_dispatches.insert(at+1, gate)
-+      pack_k = @prompt_kernels[['muse_pack_q16', nil, nil]]
-+      attn_at = @prompt_dispatches[at]&.first == pack_k ? at + 1 : at
-+      @prompt_dispatches[attn_at][4] = true
-+      @prompt_dispatches.insert(attn_at+1, gate)
++      at += 1 if full64_attention?(args) # Q packing must finish before attention starts.
+       @prompt_dispatches[at][4] = true
+       @prompt_dispatches.insert(at+1, gate)
      end
- 
-     def layer_input(h, layer)
 diff -ruN a/shaders/muse_pack_q16.comp b/shaders/muse_pack_q16.comp
---- a/shaders/muse_pack_q16.comp	1970-01-01 09:00:00.000000000 +0900
-+++ b/shaders/muse_pack_q16.comp	2026-12-29 03:30:47.340250488 +0900
+--- a/shaders/muse_pack_q16.comp
++++ b/shaders/muse_pack_q16.comp
 @@ -0,0 +1,19 @@
 +#version 460
 +#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -177,8 +140,8 @@ diff -ruN a/shaders/muse_pack_q16.comp b/shaders/muse_pack_q16.comp
 +    }
 +}
 diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_attention_full64.comp
---- a/shaders/muse_prompt_attention_full64.comp	1970-01-01 09:00:00.000000000 +0900
-+++ b/shaders/muse_prompt_attention_full64.comp	2026-12-29 03:30:47.341257678 +0900
+--- a/shaders/muse_prompt_attention_full64.comp
++++ b/shaders/muse_prompt_attention_full64.comp
 @@ -0,0 +1,212 @@
 +#version 460
 +#extension GL_KHR_cooperative_matrix : require
@@ -197,20 +160,20 @@ diff -ruN a/shaders/muse_prompt_attention_full64.comp b/shaders/muse_prompt_atte
 +//   LDS load feeds 2 WMMAs (n=0..1).
 +// - Eliminates ROLES WEIGHTS LDS handoff, scoring/summing 25% barrier imbalance,
 +//   and halves barriers & online-softmax rescaling vs KEYS=32.
-+// - Conflict-free 64-bit LDS strides: KEY_STRIDE=66, VALUE_STRIDE=34 (34.8 KiB).
++// - LDS strides and tile offsets are multiples of 16 bytes.
 +#define WAVES 8
 +#define KEYS 64
 +layout(local_size_x=32*WAVES) in;
 +layout(binding=0,std430) buffer Arena { uint w[]; };
 +layout(binding=0,std430) buffer FloatArena { float values[]; };
-+// q: FP16 packed queries [head][padded_batch][64] (stride = 64 words per token).
++// q: 16-byte-aligned FP16 queries [head][padded_batch][64] (64 words per token).
 +// All other push constants match muse_prompt_attention.comp.
 +layout(push_constant) uniform Params { uint q,k,v,partial,pos,heads,kvheads,splits,split,ring,window,first,batch,noncausal,rope,seen; } p;
 +
 +#define DIM 128
 +#define MAT(T,U) coopmat<T,gl_ScopeSubgroup,16,16,U>
-+#define KEY_STRIDE ((DIM+4)/2)
-+#define VALUE_STRIDE ((KEYS+4)/2)
++#define KEY_STRIDE ((DIM+8)/2)
++#define VALUE_STRIDE ((KEYS+8)/2)
 +#define K_WORDS (KEYS*KEY_STRIDE)
 +#define V_WORDS (DIM*VALUE_STRIDE)
 +#define VALUES K_WORDS

@@ -14,14 +14,14 @@ apply_patch_file() {
     patch -d "$dir" --forward --batch --fuzz=0 -p1 < "$file"
 }
 
-upstream_prs=(13)
+upstream_prs=()
 
 # Opt-in local patches (default off). Single source of truth for both build and serve.sh --opt.
 # To retire a patch, delete its file under patches/local/ and remove its line below.
 # Format: "opt-name:patch-stem:ENV_VAR:description"
 local_opt_patches=(
     "penalty-tree:penalty-tree:CITRI_PENALTY_TREE:Use DFlash2 tree verification when sampling penalties are active"
-    "full64:full-attention-k64:CITRI_FULL64:Use KEYS=64 3-split full attention (context >= 32768)"
+    "full64:full-attention-k64:CITRI_FULL64:Use KEYS=64 for full attention (context >= 32768)"
 )
 
 patch_engine() {

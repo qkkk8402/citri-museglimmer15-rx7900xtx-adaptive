@@ -23,8 +23,9 @@ for arg in "$@"; do
     esac
 done
 
-out="work/local-opts-bench-${profile}"
-mkdir -p "$out" work/tmp
+mkdir -p work/tmp
+out=$(mktemp -d "work/local-opts-bench-${profile}.XXXXXXXX")
+printf 'Results: %s\n' "$out"
 export TMPDIR="$PWD/work/tmp"
 export OMP_NUM_THREADS=4
 

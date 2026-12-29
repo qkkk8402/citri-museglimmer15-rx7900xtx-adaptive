@@ -43,8 +43,7 @@ args=(ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -r
 "${args[@]}" test/tails.rb
 if [[ ${TEST_CVEC:-0} == 1 ]]; then
     "${args[@]}" test/quant.rb
-    CITRI_GATE_BESIDE=1 "${args[@]}" test/prefill.rb
-    CITRI_GATE_BESIDE=0 "${args[@]}" test/prefill.rb
+    "${args[@]}" test/prefill.rb
     "${args[@]}" test/cvec.rb
 fi
 ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" -e 'Dir["build/engine/test/*_test.rb"].each { |f| require_relative f }'

@@ -1,4 +1,4 @@
-# Check the actual matrix grids, including the fused gate/up pair and #13 gate overlap.
+# Check the matrix grids, the fused gate/up pair and the upstream gate overlap.
 require 'citri/engine/museglimmer15/rx7900xtx/muse_verifier'
 
 class Citri::Engine::MuseGlimmer15::RX7900XTX
@@ -11,11 +11,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   schedules = graph.instance_variable_get(:@tails).transform_values(&:last)
   schedules[512] = graph.instance_variable_get(:@prompt_dispatches)
   raise 'wrong prefill schedules' unless schedules.keys == [128, 256, 384, 512]
-  # #13 controls wide prefill only; 16-row verification overlap is upstream.
+  # Upstream overlaps the gate in verification and uses the standard wide prefill order.
   verify = graph.instance_variable_get(:@verify).fetch(16).last
   schedules.merge(16 => verify).each do |width, ops|
     attention = ops.find { |id, *| kernels[id]&.first&.start_with?('muse_prompt_attention') }
-    expected_overlap = width == 16 ? true : ENV['CITRI_GATE_BESIDE'] != '0'
+    expected_overlap = width == 16
     raise "gate scheduling at #{width}" unless attention && !!attention[4] == expected_overlap
   end
   schedules.each do |width, ops|

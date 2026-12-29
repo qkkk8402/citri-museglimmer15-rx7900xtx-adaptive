@@ -1,14 +1,13 @@
 # 上流 PR のバックポート
 
-基準は [engine.lock](../../engine.lock) に固定した上流エンジンです。ビルドでは未収録の以下のみを適用します。
-
-| PR | コミット | 変更 |
-|---|---|---|
-| [#13](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/13) | `c49dc232f0261dd82afa98715f2ebbf396950162` | 64行以上の prefill でゲートを並列実行する幅条件（`CITRI_GATE_BESIDE=0` で無効化可） |
+基準は [engine.lock](../../engine.lock) の上流エンジン v0.5.1（`5436639`）です。現在ビルド時に適用する上流 PR のバックポートはありません。
 
 [scripts/engine-patches.sh](../../scripts/engine-patches.sh) の `upstream_prs` 順に適用します。ファイル名は PR 番号に `.patch` を付けます。
 
 以前にバックポートしていた PR #17・#20〜#23・#25（および GPU ゼロ初期化で代替された #24）は上流へ取り込まれたため撤去しました。
+
+- v0.5.1 には #14 の動的3分割と #30〜#34 のカーネル変更が含まれています。
+- [#13](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/13) は未マージでクローズされました。adaptive で適用していた64行以上のゲート並列化は通常ビルドから外し、[従来の差分](../archive/prefill-gate-beside-13.patch)を保存しました。
 
 ## バックポートの運用方針
 
