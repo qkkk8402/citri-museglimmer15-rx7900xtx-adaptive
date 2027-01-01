@@ -155,10 +155,14 @@ module AdaptiveRequestStats
     def write_session(path)
       measure_slot(:save) do |event|
         event[:session_id] = SecureRandom.uuid
-        super(path, session_id: event[:session_id]) do |slot, prompt_end, count|
+        super(path, session_id: event[:session_id]) do |slot, prompt_end, count, positions|
           event.update(slot: slot, active_slot: @slot, prompt_end: prompt_end,
                        save_mode: respond_to?(:slot_save_mode, true) ? slot_save_mode : 'full',
                        checkpoints_saved: count, checkpoints_available: checkpoints_in(slot).size)
+          if positions
+            event[:available_positions] = checkpoints_in(slot).keys.sort
+            event[:saved_positions] = positions
+          end
           source = @stats_by_slot&.fetch(slot, nil)
           used = slot == @slot ? @used : @residents[slot].used
           event[:request_id] = source[:id] if source && source[:used] == used

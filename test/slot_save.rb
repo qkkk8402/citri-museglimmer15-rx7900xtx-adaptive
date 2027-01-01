@@ -46,7 +46,7 @@ class SlotSaveTest < Minitest::Test
   class Cache < Citri::PromptCache
     attr_reader :started, :slots, :slot
     def initialize
-      super(512, ram_mib: 1)
+      super(200_000, ram_mib: 1)
       @slots = @target = Target.new
       @started = Queue.new
       @gpu.define_singleton_method(:clock) { @test_clock || 0.0 }
@@ -108,6 +108,47 @@ class SlotSaveTest < Minitest::Test
     other&.close
   end
 
+  def test_adaptive_spreads_existing_points_and_restores_after_an_edit
+    ids = Array.new(138_745, 1)
+    [55_598, 71_575, 102_423, 115_016, 127_491, 132_344, 135_305, 138_269, 138_745].each do |n|
+      @cache.generate(ids.first(n), 1, sampling: nil, seed: 1, reuse: true, system_end: 14_893)
+    end
+    @cache.extend(AdaptiveRequestStats::Cache)
+    events = []
+    @cache.slot_logger = ->(e) { events << e }
+    %w[full compact adaptive].each do |mode|
+      AdaptiveSlotSave.install(@cache, mode)
+      @cache.save_session(@file)
+      event = events.last
+      assert_equal mode, event[:save_mode]
+      assert_equal saved['checkpoints'].map(&:first), event[:saved_positions]
+      assert_equal events.first[:saved_positions], event[:available_positions]
+      assert_equal event[:checkpoints_saved], event[:saved_positions].size
+      assert_equal event[:checkpoints_available], event[:available_positions].size
+    end
+    assert_equal [14_893, 138_744, 138_745], events[1][:saved_positions]
+    assert_equal [14_893, 71_575, 102_423, 138_744, 138_745], events[2][:saved_positions]
+    other = Cache.new
+    other.restore_session(@file)
+    other.run(ids.first(101_522) + [2, 3])
+    assert_equal 71_575, other.cached_tokens
+  ensure
+    other&.close
+  end
+
+  def test_adaptive_spacing_threshold_and_missing_prompt_end
+    AdaptiveSlotSave.install(@cache, 'adaptive')
+    tokens = Array.new(32_771, 1)
+    block = Struct.new(:system).new(false)
+    points = {3 => block, 16_386 => block, 16_387 => block}
+    select = -> { @cache.send(:checkpoints_for_save, points, tokens, 16_388).keys.sort }
+    assert_equal [3, 16_387], select.call
+    points.delete(16_387)
+    assert_equal [3], select.call
+    points.clear
+    assert_empty select.call
+  end
+
   def overlap(next_ids)
     Timeout.timeout(5) do
       long = Thread.new { generate('cold', [9]*100) }
@@ -149,6 +190,8 @@ class SlotSaveTest < Minitest::Test
       assert_equal 1, @cache.slots.current
       if logging
         event = @events.last
+        assert_equal saved['checkpoints'].map(&:first), event[:saved_positions]
+        assert_includes event[:available_positions], 12
         assert_equal 'continued', event[:request_id]
         assert_equal 'adaptive', event[:save_mode]
         assert_equal [1, 0], event.values_at(:active_slot, :slot)

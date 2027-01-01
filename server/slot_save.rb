@@ -21,14 +21,17 @@ module AdaptiveSlotSave
 
     def session_for_save
       slot, prompt_end, points = preferred_session || super
-      tokens = tokens_in(slot)
+      [slot, prompt_end, checkpoints_for_save(points, tokens_in(slot), prompt_end)]
+    end
+
+    def checkpoints_for_save(points, tokens, prompt_end)
       image = tokens.index(&:negative?)
       before_image = points.keys.select { |n| n <= image }.max if image
       # Preserve the earliest boundary even after a file restore (which
       # does not retain the system flag), and the live checkpoint alias.
       system = points.find { |_, block| block.system }&.first
       keep = [system || points.keys.min, before_image, prompt_end, tokens.size]
-      [slot, prompt_end, points.slice(*keep.compact)]
+      points.slice(*keep.compact)
     end
   end
 
@@ -38,6 +41,22 @@ module AdaptiveSlotSave
     private
 
     def slot_save_mode = 'adaptive'
+
+    # Fill the largest uncovered gaps using only snapshots already in RAM.
+    # The live state is always written, even without a checkpoint at its end.
+    def checkpoints_for_save(points, tokens, prompt_end)
+      selected = super
+      anchors = selected.keys | [tokens.size]
+      distance = ->(n) { anchors.map { |pos| (pos - n).abs }.min }
+      2.times do
+        best = points.each_key.max_by { |n| [distance.call(n), n] }
+        break unless best && distance.call(best) >= 16_384
+
+        selected[best] = points.fetch(best)
+        anchors << best
+      end
+      selected
+    end
 
     # Snapshots and K/V transfers select a physical slot on the XTX.
     def write_session(...)

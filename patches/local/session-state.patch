@@ -23,7 +23,7 @@
 -                                kv: ->(io) { @target.transfer_kv(tokens.size, io, **on) })
 +                                session_id: session_id, prompt_end: prompt_end.clamp(0, tokens.size),
 +                                kv: ->(io) { @target.transfer_kv(tokens.size, io, **options) })
-+      yield slot, prompt_end, points.size if block_given?
++      yield slot, prompt_end, points.size, points.map(&:first) if block_given?
        [tokens.size, bytes]
      end
  
