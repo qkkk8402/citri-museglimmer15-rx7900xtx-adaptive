@@ -14,6 +14,7 @@ cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$@" > "$ROUTER_TEST_OUTPUT"
+printf '%s\0' "${CITRI_DFLASH_STATS_LOG:-}" "${CITRI_CACHE_STATS:-}" > "$ROUTER_TEST_OUTPUT.stats"
 printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" "$TARGET_QUANT" > "$ROUTER_TEST_OUTPUT.config"
 STUB
 chmod +x "$fixture/bin/node"
@@ -43,6 +44,9 @@ check_router() {
 }
 
 check_router 'the beginning' --no-models-autoload "${args[@]}"
+check_router 'stats options' --no-models-autoload --stats-log 'local stats.jsonl' "${args[@]}"
+printf '%s\0' "$caller_dir/local stats.jsonl" 1 > "$fixture/stats.expected"
+cmp "$fixture/stats.expected" "$ROUTER_TEST_OUTPUT.stats"
 check_router 'the end' "${args[@]}" --no-models-autoload
 check_router 'the middle' "${args[@]:0:2}" --no-models-autoload "${args[@]:2}"
 
@@ -69,6 +73,8 @@ check_invalid() {
         exit 1
     fi
 }
+check_invalid --cache-stats
+check_invalid --stats-log
 check_invalid --port 65536
 check_invalid --context-size 0
 check_invalid --quant unknown

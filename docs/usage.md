@@ -78,6 +78,34 @@ mkdir -p work
 
 最初のトークンは prefill で決まります。Verify あたりの実生成数は `max(predicted_n - 1, 0) / rounds` で求めます。ゼロ回のときは未定義です。採用数は検証で選んだ経路の長さなので、停止条件や生成上限で出力されなかった分を含みます。速度の比較には `timings.predicted_per_second` も併用してください。
 
+### リクエスト統計とキャッシュ診断
+
+```bash
+mkdir -p work
+./serve.sh --opt context-ngram --stats-log work/stats.jsonl
+# 別ターミナルで集計。末尾には prefill 時間の長い順に行番号を表示
+python3 tools/summarize-stats.py work/stats.jsonl --top 10
+```
+
+`--stats-log FILE` は `--cache-stats --dflash-stats-log FILE` と同じです。環境変数は `CITRI_CACHE_STATS=1` と `CITRI_DFLASH_STATS_LOG=FILE` を併用します。既定は無効です。旧形式のログも集計できます。旧形式にない項目は不明として扱います。API 応答は変わりません。別途 `--dflash-stats` を指定した場合も、応答に追加されるのは投機統計だけです。
+
+JSONL は既存の投機統計に次の情報を加えます（`schema: 2`）。通常は生成1件につき1行です。生成処理で検知した切断やエラーは `finish_reason` が `disconnect` または `error`、`timings` は null になります。生成開始前の入力エラー、生成完了後の配送失敗は捕捉しません。
+
+- `instance_id` はバックエンドの初期化ごとに変わります。異なる ID の間でメモリ上のキャッシュが維持されたとはみなせません。
+- `request` には入力長、出力上限、コンテキスト容量、ストリーム・キャッシュ指定、メッセージ・ツール定義・ツール結果・画像の件数、最終ロール、サンプリング設定を記録します。ツール結果の件数は入力履歴全体で数えます。
+- `phases` は CPU 側の経過時間です。準備開始から初回トークンの計算までが `first_token_ms`、生成処理終了までが `total_ms` です。HTTP 転送や表示を待つ時間は含みません。`prepare_ms` は入力整形とトークン化、`admission_ms` は生成枠への入場、`gpu_wait_ms` は最初の GPU ロック待ち、`select_ms` はキャッシュ選択、`restore_ms` は状態の復元、`generation_ms` は準備後の生成処理全体です。範囲が重なるため合算はできません。
+- `cache.previous_id` は同じキャッシュで直近に生成処理を終えた応答の ID、`idle_ms` はそこから今回の GPU ロック取得までの経過時間です。同じクライアントや会話とは限りません。並行動作時はファイルの行順と処理順が異なる場合があります。
+- `cache` の `slots`、`sessions`、`used_bytes`、`budget_bytes` は選択前の GPU スロット数、退避セッション数、ホスト側キャッシュの使用量と予算です。`drops_total` はチェックポイントをコアの drop 処理で削除した累積回数です。すべての解放を数える値ではありません。
+
+#### 全量 prefill の調べ方
+
+1. `request.reuse` と `instance_id` を確認します。再利用を無効にした場合は `cache.decision=disabled`、比較対象が空なら `empty` です。
+2. `cache.previous_prompt_common_n` と `previous_kv_common_n` は、直前の入力、生成中に KV に確定した部分を含む列との一致長です。直前の状態を識別できる場合のみ出ます。チャットの `system_changed` はテンプレート適用後の先頭システム部分の変化です。ツール定義や推論設定の変更でも変わり得ます。
+3. `best_common_n` は実際に照合した全候補の最長一致、`selected_n` は選択位置、`timings.cache_n` は実際の再利用量です。最後の入力トークンは初回生成に使うため、一致長の上限は入力長から1を引いた値です。`recomputed_n` は一致したのに再計算した量で、全量を削減できるとは限りません。
+4. `no_common_prefix` は一致なし、`no_reusable_position` は一致しても再開位置なし、`partial` は一致の一部だけ再利用、`matched` は最長一致まで再利用です。`source` は `cold`（再利用ゼロ）、`live`（そのまま継続）、`checkpoint`（巻き戻し）、`session`（退避状態などから復元）です。
+
+入力や出力の本文、トークン ID、ツール名・引数、HTTP ヘッダー、エラー本文、内容のハッシュは統計に保存しません。時刻や長さ、処理の関係は分かるので、ログの共有範囲に注意してください。自動ローテーションはありません。
+
 ## テキストリクエスト
 
 既定のポートで起動したサーバーに、OpenAI 互換のチャット補完リクエストを送信できます。

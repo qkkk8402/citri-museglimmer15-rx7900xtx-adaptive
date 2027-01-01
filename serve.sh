@@ -24,6 +24,8 @@ Start a local Muse Glimmer 1.5 API server.
   --mmproj FILE         Use a specific vision projector (MMPROJ)
   --dflash-stats        Include speculative decoding stats in final timings (CITRI_DFLASH_STATS=1)
   --dflash-stats-log FILE  Append one JSON line per completion (CITRI_DFLASH_STATS_LOG)
+  --stats-log FILE      Log DFlash, request, latency and cache diagnostics (server only)
+  --cache-stats         Add diagnostics to --dflash-stats-log (CITRI_CACHE_STATS=1)
   --opt LIST            Enable opt-in local patches (comma-separated, all, or none; repeatable)
   --no-models-autoload  Start the router and wait for POST /models/load
   --cvec-mode project   Enable control-vector projection
@@ -98,6 +100,7 @@ while (( $# )); do
             (( router == 0 )) || argument_error 'Duplicate --no-models-autoload'
             router=1
             ;;
+        --cache-stats) export CITRI_CACHE_STATS=1 ;;
         --dflash-stats) export CITRI_DFLASH_STATS=1 ;;
         --opt)
             if [[ -z ${2:-} || $2 == -* ]]; then
@@ -109,7 +112,7 @@ while (( $# )); do
         --opt=*)
             apply_opt_list "${1#--opt=}"
             ;;
-        --weights-dir|--quant|--mode|--port|--cpus|--context-size|--vision|--mmproj|--dflash-stats-log)
+        --weights-dir|--quant|--mode|--port|--cpus|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
             case "$1" in
                 --weights-dir) setting=WEIGHTS_DIR ;;
                 --quant) setting=TARGET_QUANT ;;
@@ -119,6 +122,7 @@ while (( $# )); do
                 --context-size) setting=CONTEXT_SIZE ;;
                 --vision) setting=VISION ;;
                 --mmproj) setting=MMPROJ ;;
+                --stats-log) export CITRI_CACHE_STATS=1; setting=CITRI_DFLASH_STATS_LOG ;;
                 --dflash-stats-log) setting=CITRI_DFLASH_STATS_LOG ;;
             esac
             if [[ -z ${2:-} || $2 == -* ]]; then
@@ -156,6 +160,10 @@ case "${VISION-auto}" in
     auto|gpu|cpu|off) ;;
     *) argument_error 'VISION must be auto, gpu, cpu or off' ;;
 esac
+[[ ${CITRI_CACHE_STATS:-0} =~ ^[01]$ ]] || argument_error "CITRI_CACHE_STATS must be 0 or 1"
+if [[ ${CITRI_CACHE_STATS:-0} == 1 && -z ${CITRI_DFLASH_STATS_LOG:-} ]]; then
+    argument_error '--cache-stats requires --dflash-stats-log FILE or --stats-log FILE'
+fi
 [[ ${CITRI_DFLASH_STATS:-0} =~ ^[01]$ ]] || argument_error "CITRI_DFLASH_STATS must be 0 or 1"
 if [[ -n ${CITRI_DFLASH_STATS_LOG:-} && $CITRI_DFLASH_STATS_LOG != /* ]]; then
     export CITRI_DFLASH_STATS_LOG="$start_dir/$CITRI_DFLASH_STATS_LOG"

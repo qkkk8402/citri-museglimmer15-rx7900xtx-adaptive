@@ -94,6 +94,23 @@ class EngineIdentityTest < Minitest::Test
     end
   end
 
+  def test_diagnostics_are_server_only_even_when_draft_stats_are_public
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, 'combined.jsonl')
+      AdaptiveDFlashStats.install(@app, 'CITRI_CACHE_STATS'=>'1', 'CITRI_DFLASH_STATS'=>'1',
+                                        'CITRI_DFLASH_STATS_LOG'=>file)
+      reply = @client.post('/v1/completions', prompt: 'secret', temperature: 0)
+      @app.close
+      row = JSON.parse(File.read(file))
+      assert_equal 2, row['schema']
+      assert_equal 3, reply.dig('timings','speculative','rounds')
+      assert_equal reply['timings'], row['timings']
+      assert_operator row.dig('phases','total_ms'), :>=, row.dig('phases','first_token_ms')
+      refute_match(/instance_id|first_token_ms|previous_id/, reply.to_json)
+      refute_match(/secret|\bHi\b/, File.read(file))
+    end
+  end
+
   def test_dflash_stats_output_modes
     Dir.mktmpdir do |dir|
       [false, true].product([false, true]).each do |api, log|

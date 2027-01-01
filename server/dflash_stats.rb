@@ -1,4 +1,5 @@
 require 'time'
+require_relative 'request_stats'
 
 module AdaptiveDFlashStats
   # One collector per completion. In particular, a suspended decode and
@@ -51,18 +52,25 @@ module AdaptiveDFlashStats
   def self.install(engine, env = ENV)
     response = env['CITRI_DFLASH_STATS'] == '1'
     path = env['CITRI_DFLASH_STATS_LOG']
-    return unless response || !path.to_s.empty?
+    detailed = env['CITRI_CACHE_STATS'] == '1'
+    raise ArgumentError, 'extended statistics require a log file' if detailed && path.to_s.empty?
+    return if !response && path.to_s.empty?
 
     engine.extend(self)
-    engine.configure_stats(response, path)
+    engine.configure_stats(response, path, detailed)
   end
 
-  def configure_stats(response, path)
+  def configure_stats(response, path, detailed)
     @stats_response = response
     return if path.to_s.empty?
 
     @stats_log = File.open(path, 'a', 0600)
     @stats_log.sync = true
+    if detailed
+      @stats_instance = SecureRandom.uuid
+      extend AdaptiveRequestStats::Preparation
+      @cache&.extend(AdaptiveRequestStats::Cache)
+    end
   end
 
   def close
@@ -74,6 +82,11 @@ module AdaptiveDFlashStats
   private
 
   def complete(prepared, request, limit, timings, &emit)
+    if @stats_instance && (trace = AdaptiveRequestStats.current)
+      trace.begin_request(prepared, request, limit, context_size)
+      timings.extend(AdaptiveRequestStats::Timings)
+      timings.request_trace = trace
+    end
     timings.extend(RequestTimings)
     timings.dflash_stats = Counters.new
     result = super
@@ -89,20 +102,33 @@ module AdaptiveDFlashStats
     return generate unless @stats_log
 
     proc do |&emit|
-      result = generate.call(&emit)
-      reason, _, timings = result
+      trace = AdaptiveRequestStats::Trace.new(base[:id]) if @stats_instance
       begin
-        record = @adaptive_response_metadata.merge(
-          timestamp: Time.now.utc.iso8601(3), id: base[:id], model: base[:model],
-          quant: ENV.fetch('TARGET_QUANT', 'Q4_K_XL'), finish_reason: reason, timings: timings
-        )
-        @stats_log.write(JSON.generate(record) << "\n")
-      rescue SystemCallError, IOError, JSON::GeneratorError => e
-        warn "DFlash statistics: #{e.message}"
+        result = if trace
+                   AdaptiveRequestStats.collect(trace) { generate.call(&emit) }
+                 else
+                   generate.call(&emit)
+                 end
+      rescue StandardError => e
+        log_stats(base, e.is_a?(Citri::Cancelled) ? 'disconnect' : 'error', nil, trace) if trace
+        raise
       end
+      reason, _, timings = result
+      log_stats(base, reason, timings, trace)
       timings.delete(:speculative) unless @stats_response
       result
     end
+  end
+
+  def log_stats(base, reason, timings, trace)
+    record = @adaptive_response_metadata.merge(
+      timestamp: Time.now.utc.iso8601(3), id: base[:id], model: base[:model],
+      quant: ENV.fetch('TARGET_QUANT', 'Q4_K_XL'), finish_reason: reason, timings: timings
+    )
+    record.update(trace.finish, schema: 2, instance_id: @stats_instance) if trace
+    @stats_log.write(JSON.generate(record) << "\n")
+  rescue SystemCallError, IOError, JSON::GeneratorError => e
+    warn "DFlash statistics: #{e.message}"
   end
 
   def complete_response(base, chat, generate)
