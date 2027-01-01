@@ -5,6 +5,7 @@
 | 対象 | ファイル | 既定状態 | 備考 |
 |---|---|---|---|
 | 共通 | [profile-extras.patch](profile-extras.patch) | 常時適用 | GPU 計測用の追加コマンド（`CITRI_PROFILE_EXTRAS=1` で記録） |
+| 共通 | [dflash-stats.patch](dflash-stats.patch) | 既定無効 | [投機デコーディングの統計](../../docs/usage.md#投機デコーディングの統計)を応答と JSONL に個別出力。上流 #46 の後に適用 |
 | 共通 | [portable-shaderc.patch](portable-shaderc.patch) | 常時適用 | ローカルの shaderc を使ったビルド |
 | CVEC シェーダー | [cvec-norm.patch](cvec-norm.patch), [project.glsl](project.glsl) | 常時ビルド | 制御ベクトルの適用（`CITRI_CVEC` 指定時に使用） |
 

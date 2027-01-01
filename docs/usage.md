@@ -55,6 +55,29 @@ CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 
 `CITRI_CONTEXT_NGRAM=1` でも有効になります。現在は `--opt all` も履歴コピーだけを有効にします。`--no-models-autoload` と併用した場合も、指定した設定はルーターからバックエンドへ引き継がれます。パッチの詳細は [上流PR一覧](../patches/upstream/README.md) を参照してください。
 
+### 投機デコーディングの統計
+
+応答への追加とファイルへの追記は独立しており、どちらも既定では無効です。 `--opt all` でも有効になりません。履歴コピーを使わずに DFlash2 単独でも測れます。
+
+```bash
+mkdir -p work
+./serve.sh --opt context-ngram --dflash-stats --dflash-stats-log work/dflash.jsonl
+```
+
+- `--dflash-stats`（`CITRI_DFLASH_STATS=1`）で、生成終了時の `timings.speculative` に統計を追加します。SSE では終了理由のあるチャンクに入り、`include_usage` 指定時は usage チャンクにも同じ値が入ります。集計時は応答 ID ごとに一度だけ数えてください。
+- `--dflash-stats-log FILE`（`CITRI_DFLASH_STATS_LOG`）で、生成が正常終了したリクエストごとに JSONL を1行追記します。相対パスの基準は起動時の作業ディレクトリです。親ディレクトリは事前に作成してください。新規ファイルは所有者だけが読み書きできます。追記先を変更するにはサーバーを再起動します。
+- ログには UTC 時刻、応答 ID、モデル、量子化形式、リビジョン、エンジン設定、終了理由と `timings` が入ります。入力・生成本文やトークン ID は保存しません。生成中の切断やエラーで中断したリクエストは対象外です。
+
+| `timings.speculative` の項目 | 意味 |
+|---|---|
+| `rounds`, `verify_widths`, `anchor_only` | Verify 総回数、実行幅ごとの回数、残り容量が少なく候補を付けなかった回数 |
+| `dflash2`, `context_ngram` | 方式別の `rounds`、候補数 `proposed`、採用数 `accepted`、採用数別の回数 `accepted_histogram`（添字 0〜15） |
+| `context_ngram.matches`, `context_ngram.deferred` | コピー可能な候補が見つかった回数と、そのうち DFlash2 を選んだ回数。初回の比較用の見送りも含む |
+| `draft_ms`, `verify_ms` | 候補作成（履歴探索や遅延処理を含む）と Verify 呼び出しに要した CPU 側の累積経過時間。GPU 専有時間や生成全体の内訳とは異なる |
+| `sampling` | リクエストで指定したサンプリング設定 |
+
+最初のトークンは prefill で決まります。Verify あたりの実生成数は `max(predicted_n - 1, 0) / rounds` で求めます。ゼロ回のときは未定義です。採用数は検証で選んだ経路の長さなので、停止条件や生成上限で出力されなかった分を含みます。速度の比較には `timings.predicted_per_second` も併用してください。
+
 ## テキストリクエスト
 
 既定のポートで起動したサーバーに、OpenAI 互換のチャット補完リクエストを送信できます。

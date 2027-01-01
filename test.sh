@@ -39,6 +39,7 @@ minitest=("$sysroot"/usr/lib/ruby/gems/3.3.0/gems/minitest-*/lib)
 args=(ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -rcitri/engine/museglimmer15/rx7900xtx -r./server/xtx)
 ruby3.3 --disable-gems -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" test/engine_identity.rb
 "${args[@]}" -I"${minitest[0]}" test/vision.rb
+"${args[@]}" -I"${minitest[0]}" test/dflash_stats.rb
 "${args[@]}" test/adaptive.rb
 "${args[@]}" test/tails.rb
 "${args[@]}" k_strips/test.rb

@@ -1,0 +1,47 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/context_ngram.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/context_ngram.rb
+@@ -28,6 +28,8 @@
+       [@candidate, [nil, *(0...@candidate.size)]] if @candidate && @prefer_copy
+     end
+ 
++    def candidate? = !@candidate.nil?
++
+     def observe(position, draft_ms, ids, path, next_id)
+       matched = path.size
+       if draft_ms
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+@@ -416,8 +416,9 @@
+       @drafter&.inject(boundary, 0, 1, defer: true)
+       timings&.finish_prompt
+       if @drafter
++        stats = timings.dflash_stats if timings.respond_to?(:dflash_stats)
+         _, _, drafted, accepted, = MuseDFlash.decode(@target, @drafter, @vocab, token, limit, @capacity, @target.widest, sampling, rng,
+-                                                     between: method(:take_turns), context: ids, &emit)
++                                                     between: method(:take_turns), context: ids, stats: stats, &emit)
+         timings&.record_drafts(drafted, accepted)
+       else
+         limit.times do |i|
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
+@@ -149,10 +149,11 @@
+   # anchor's deferred injection must be pending in the drafter. between is
+   # called between rounds, and may save the state of both and restore it.
+   module MuseDFlash
+-    def self.decode(v, d, vocab, anchor, limit, capacity, width, sampling, rng, between: nil, context: nil)
++    def self.decode(v, d, vocab, anchor, limit, capacity, width, sampling, rng, between: nil, context: nil, stats: nil)
+       clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+       rounds = emitted = proposed = accepted = 0
+       elapsed = Hash.new(0.0)
++      stats&.elapsed = elapsed
+       history = ContextNgram.new(context) if context && ENV['CITRI_CONTEXT_NGRAM'] == '1'
+       emit = lambda do |id|
+         break false if Vocab.eog?(vocab, id)
+@@ -197,6 +198,7 @@
+             v.verification_times(width).sort_by { |_, ms| -ms }.each { |name, ms| warn "verify #{width} GPU %-50s %8.3f ms" % [name, ms] }
+           end
+         end
++        stats&.record(fits && (ms ? :dflash2 : :context_ngram), ids.size, good, fits && history&.candidate?)
+         accepted += good
+         proposed += ids.size
+         path.each { |row| live = emit.call(ids[row-1]); break unless live }

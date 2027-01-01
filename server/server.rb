@@ -4,6 +4,7 @@ require 'rack'
 require 'rackup'
 require 'citri/engine/museglimmer15/rx7900xtx'
 require_relative 'engine_identity'
+require_relative 'dflash_stats'
 
 
 class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
@@ -76,6 +77,7 @@ engine = LocalGlimmer.new(recode: ENV.fetch('TARGET_QUANT', 'Q4_K_XL') == 'Q4_K_
                           model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
                           cvec_settings: cvec_settings)
 begin
+  AdaptiveDFlashStats.install(engine)
   Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: 8) do |server|
     %w[TERM INT].each { |sig| trap(sig) { server.shutdown } }
     if managed

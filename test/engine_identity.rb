@@ -2,6 +2,8 @@ require 'minitest/autorun'
 require 'citri/open_ai'
 require 'citri/local_client'
 require_relative '../server/engine_identity'
+require_relative '../server/dflash_stats'
+require 'tmpdir'
 
 class EngineIdentityTest < Minitest::Test
   class Provider
@@ -15,9 +17,18 @@ class EngineIdentityTest < Minitest::Test
     def properties = {provider_test: true}
     def prepare(_) = Struct.new(:prompt_tokens).new(1)
 
+    def close = nil
+
     def complete(_prepared, _request, _limit, timings)
       timings.start_prompt(1, 0)
       timings.finish_prompt
+      if timings.respond_to?(:dflash_stats)
+        stats = timings.dflash_stats
+        stats.elapsed = {draft: 0.001, verify_run: 0.002}
+        stats.record(:dflash2, 15, 3, true)
+        stats.record(:context_ngram, 7, 5, true)
+        stats.record(nil, 0, 0, nil)
+      end
       timings.record_token
       yield :content, 'Hi'
       'stop'
@@ -80,6 +91,50 @@ class EngineIdentityTest < Minitest::Test
       assert events.any? { |e| e.dig('choices', 0, 'finish_reason') == 'stop' }
       assert_empty events.last.fetch('choices')
       assert_equal 1, events.last.dig('usage', 'completion_tokens')
+    end
+  end
+
+  def test_dflash_stats_output_modes
+    Dir.mktmpdir do |dir|
+      [false, true].product([false, true]).each do |api, log|
+        file = File.join(dir, "#{api}-#{log}.jsonl")
+        engine = Engine.new
+        AdaptiveDFlashStats.install(engine, 'CITRI_DFLASH_STATS' => api ? '1' : '0',
+                                            'CITRI_DFLASH_STATS_LOG' => log ? file : nil)
+        client = Citri::LocalClient.new(engine)
+        responses = paths.map do |path, input|
+          events = []
+          client.post(path, input.merge(temperature: 0, stream: true, timings_per_token: true,
+                                        stream_options: {include_usage: true})) { |e| events << e }
+          assert events[0...-2].none? { |e| e.dig('timings', 'speculative') }
+          assert_equal events[-2]['timings'], events.last['timings']
+          [events.last, client.post(path, input.merge(temperature: 0))]
+        end.flatten
+        engine.close
+        assert_equal log, File.exist?(file)
+        if log
+          refute_match(/Hello|\bHi\b/, File.read(file))
+          records = File.readlines(file).map { |line| JSON.parse(line) }
+          assert_equal responses.map { |r| r['id'] }, records.map { |r| r['id'] }
+        end
+        responses.each_with_index do |reply, i|
+          stats = reply.dig('timings', 'speculative')
+          assert_equal api, !stats.nil?
+          assert_equal stats, records[i].dig('timings', 'speculative') if api && log
+          stats ||= records[i].dig('timings', 'speculative') if log
+          next unless api || log
+
+          assert_equal 3, stats['rounds']
+          assert_equal 1, stats['anchor_only']
+          assert_equal({'1'=>1, '8'=>1, '16'=>1}, stats['verify_widths'])
+          assert_equal 2, stats.dig('context_ngram', 'matches')
+          assert_equal 1, stats.dig('context_ngram', 'deferred')
+          assert_equal 1, stats.dig('dflash2', 'accepted_histogram', 3)
+          assert_equal 5, stats.dig('context_ngram', 'accepted')
+          assert_equal 2.0, stats['verify_ms']
+          assert_equal 0, stats.dig('sampling', 'temperature')
+        end
+      end
     end
   end
 
