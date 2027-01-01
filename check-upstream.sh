@@ -112,6 +112,7 @@ candidate() {
 candidate citri-museglimmer15-rx7900xtx engine "$revision" "$pinned" "$checksum"
 candidate citri core "$core" "$core_pinned" "$core_checksum"
 check_core "$tmp/engine" "$tmp/core/lib"
+apply_patch_file "$tmp/core/lib" local/session-state
 [[ -f build/llama.tar.gz ]] || { echo 'Run ./build.sh first to cache llama.cpp.' >&2; exit 1; }
 mkdir -p "$tmp/engine/deps/llama.cpp"
 tar -xzf build/llama.tar.gz --strip-components=1 -C "$tmp/engine/deps/llama.cpp"

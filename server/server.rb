@@ -10,6 +10,23 @@ require_relative 'dflash_stats'
 class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
   include AdaptiveEngineIdentity
 
+  def initialize(...)
+    started = AdaptiveRequestStats.now
+    super
+    finished = AdaptiveRequestStats.now
+    @startup_ms = {engine: (finished - started).round(3), plan: @plan_ms,
+                   after_plan: (finished - @planned_at).round(3)} if @planned_at
+  end
+
+  def plan_memory(...)
+    started = AdaptiveRequestStats.now
+    super
+  ensure
+    @planned_at = AdaptiveRequestStats.now
+    @plan_ms = (@planned_at - started).round(3)
+  end
+  private :plan_memory
+
   def properties
     super.merge(draft: File.basename(@draft), prefill_batch: MuseGlimmer::RING_SLACK,
                 kv: {sliding: 'bf16-as-f16', full: 'asymmetric-q4'})
@@ -87,6 +104,7 @@ engine = LocalGlimmer.new(recode: ENV.fetch('TARGET_QUANT', 'Q4_K_XL') == 'Q4_K_
                           response_info: ENV.fetch('CITRI_RESPONSE_INFO', 'standard'),
                           parallel: Integer(ENV.fetch('CITRI_PARALLEL', '1'), 10), cvec_settings: cvec_settings)
 begin
+  engine.slot_save_path = ENV['CITRI_SLOT_SAVE_PATH'] unless ENV['CITRI_SLOT_SAVE_PATH'].to_s.empty?
   AdaptiveDFlashStats.install(engine)
   Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: [8, engine.parallel].max) do |server|
     %w[TERM INT].each { |sig| trap(sig) { server.shutdown } }

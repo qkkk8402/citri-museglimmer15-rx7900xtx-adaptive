@@ -10,11 +10,51 @@ def ratio(a, b):
     return f"{a / b:.2f}" if b else "-"
 
 
+def summarize_slots(path, requests, first_uses):
+    events, saves = Counter(), {}
+    with path.open("rb") as stream:
+        for raw in stream:
+            try:
+                event = json.loads(raw)
+            except (ValueError, UnicodeError):
+                event = None
+            if not isinstance(event, dict) or event.get("action") not in ("save", "restore"):
+                events["invalid"] += 1
+                continue
+            action = event["action"]
+            if not event.get("success"):
+                events[action, "failed"] += 1
+                continue
+            events[action] += 1
+            events[action, "ms"] += event.get("ms", 0)
+            sid = event.get("session_id")
+            if action == "save":
+                if sid:
+                    saves[sid] = event.get("request_id")
+                if event.get("slot_lengths"):
+                    events["observed"] += 1
+                    events["shorter"] += max(event["slot_lengths"]) > event["tokens"]
+            elif sid in saves:
+                events["linked"] += 1
+                events["source"] += saves[sid] in requests
+    for action in ("save", "restore"):
+        print("Session", action, "success", events[action], "failed", events[action, "failed"],
+              "mean success ms", ratio(events[action, "ms"], events[action]))
+    print("Restores linked to save", events["linked"], "with source request", events["source"],
+          "first uses linked to save", sum(sid in saves for sid in first_uses))
+    if events["observed"]:
+        print("Saves with longer alternative slot", events["shorter"], "of", events["observed"])
+    if events["invalid"]:
+        print("Invalid slot lines", events["invalid"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--top", type=int, default=5, help="largest prefill times to show")
+    parser.add_argument("--slots", type=Path, help="session events (default LOG.slots.jsonl)")
     args = parser.parse_args()
+    first_uses, roles, drops = [], Counter(), Counter()
     seen, instances = set(), set()
     decisions, reasons, totals = Counter(), Counter(), Counter()
     slow, first_tokens = [], []
@@ -34,8 +74,27 @@ def main():
                 continue
             seen.add(row["id"])
             if row.get("instance_id"):
+                if row["instance_id"] not in instances and row.get("startup_ms"):
+                    totals["starts"] += 1
+                    totals["engine_ms"] += row["startup_ms"]["engine"]
                 instances.add(row["instance_id"])
             reasons[row["finish_reason"]] += 1
+            c = row.get("cache", {})
+            phases = row.get("phases", {})
+            req = row.get("request", {})
+            if "gpu_wait_ms" in phases:
+                totals["gpu_requests"] += 1
+                totals["gpu_wait"] += phases["gpu_wait_ms"]
+            if "gpu_handoffs" in c:
+                totals["scheduled"] += 1
+                totals["handoffs"] += c["gpu_handoffs"]
+                totals["resume"] += phases.get("gpu_resume_wait_ms", 0)
+            if "images_encoded" in c:
+                totals["vision"] += 1
+                totals["encoded"] += c["images_encoded"]
+                totals["image_ms"] += phases.get("image_encode_ms", 0)
+            totals["drops"] += c.get("budget_drops", 0)
+            drops.update(c.get("dropped_positions", []))
             t = row.get("timings")
             if not t:
                 continue
@@ -48,10 +107,21 @@ def main():
                 for key in ("rounds", "accepted", "deferred"):
                     totals[name, key] += s.get(name, {}).get(key, 0)
             totals["rounds"] += s.get("rounds", 0)
-            phases = row.get("phases", {})
             if "first_token_ms" in phases:
                 first_tokens.append(phases["first_token_ms"])
-            c = row.get("cache", {})
+            if c.get("recomputed_n", 0) > 0:
+                n = c["best_common_n"]
+                for start, role in reversed(req.get("message_starts", [])):
+                    if start <= n:
+                        roles[role] += c["recomputed_n"]
+                        break
+            restored = c.get("file_restore")
+            if restored and "reused_n" in restored:
+                first_uses.append(restored.get("session_id"))
+                totals["restores"] += 1
+                totals["reused"] += restored["reused_n"]
+                totals["restored"] += restored["tokens"]
+                totals["misses"] += restored["reused_n"] == 0
             decisions[c.get("decision", "unknown")] += 1
             totals["recomputed"] += c.get("recomputed_n", 0)
             totals["compared"] += c.get("best_common_n") is not None
@@ -70,6 +140,25 @@ def main():
     if first_tokens:
         first_tokens.sort()
         print("First token ms (p50, p95)", *(first_tokens[(len(first_tokens)*p-1)//100] for p in (50, 95)))
+    if a["starts"]:
+        print("Mean engine init ms", ratio(a["engine_ms"], a["starts"]), "over", a["starts"], "instances")
+    if a["restores"]:
+        print("First requests after restore", a["restores"], "misses", a["misses"],
+              "reused tokens", a["reused"], "of", a["restored"])
+    slots = args.slots or Path(str(args.log) + ".slots.jsonl")
+    if args.slots or slots.is_file():
+        summarize_slots(slots, seen, first_uses)
+    if a["gpu_requests"]:
+        print("Initial GPU wait ms total", round(a["gpu_wait"], 2), "over", a["gpu_requests"], "requests")
+    if a["scheduled"]:
+        print("GPU handoffs", a["handoffs"], "resume wait ms total", round(a["resume"], 2))
+    if a["vision"]:
+        print("Image requests", a["vision"], "images encoded", a["encoded"],
+              "encode ms total", round(a["image_ms"], 2))
+    if a["drops"]:
+        print("Checkpoint drops", a["drops"], "frequent positions", drops.most_common(5))
+    if roles:
+        print("Recomputed tokens grouped by role at common prefix end", dict(roles))
     print("Cache decisions", dict(decisions))
     if a["compared"]:
         print("Matching tokens recomputed", a["recomputed"], "across", a["compared"], "comparisons")

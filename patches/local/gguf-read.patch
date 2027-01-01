@@ -1,0 +1,25 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/gguf.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/gguf.rb
+@@ -63,10 +63,20 @@
+       length = number(10)
+       return read(length * SIZES.fetch(element)).unpack(FORMATS.fetch(element) + '*') if keep_array && element != 8
+       if element == 8
++        # Tokenizer arrays contain hundreds of thousands of small strings.
++        # Read lengths in blocks instead of seeking once for each string.
++        pos = @io.pos
++        block = nil
++        base = 0
+         length.times do
+-          bytes = number(10)
+-          @io.seek(bytes, IO::SEEK_CUR)
++          if !block || pos + 8 > base + block.bytesize
++            base = pos
++            block = @io.pread(64 * 1024, base)
++            raise EOFError if block.bytesize < 8
++          end
++          pos += 8 + block.unpack1('Q<', offset: pos - base)
+         end
++        @io.seek(pos)
+       else
+         @io.seek(length * SIZES.fetch(element), IO::SEEK_CUR)
+       end

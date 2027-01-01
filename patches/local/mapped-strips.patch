@@ -1,0 +1,50 @@
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/weights.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/weights.rb
+@@ -31,6 +31,23 @@
+       cols = tensor.dims.first
+       rows = tensor.dims.drop(1).reduce(1, :*)
+       stride = row_size(tensor)
++      # Pack Q4_K straight from the file, without staging each chunk in Ruby.
++      if tile_words == :strips && !expand && io.is_a?(File)
++        size = io.size
++        raise EOFError if tensor.offset + rows * stride > size
++        begin
++          mapping = map_weights(io.fileno, size)
++        rescue SystemCallError
++          # Fall back to buffered reads on filesystems without mmap.
++        end
++        if mapping
++          begin
++            return pack_strips(io, tensor, mapping + tensor.offset, dest, cols, rows)
++          ensure
++            unmap_weights(mapping)
++          end
++        end
++      end
+       # Amortize parallel tile packing across a few MiB of input per read.
+       weights_per_chunk = tile_words ? 4 * 1024**2 : 524288
+       chunk = [1, weights_per_chunk / cols].max
+@@ -50,9 +67,7 @@
+           status = compact_tiles(GGUF::TYPES.index(tensor.type), data, dest + start*stride, cols, count)
+           raise "invalid compact tile for #{tensor.name}" unless status.zero?
+         elsif tile_words == :strips
+-          status = row_strips(data, dest + start*strip_row_size(tensor), cols, count)
+-          raise RecodeError.new(io.path, tensor, 'its scales differ within 256 weights') if status == -2
+-          raise "invalid row strips for #{tensor.name}" unless status.zero?
++          pack_strips(io, tensor, data, dest + start*strip_row_size(tensor), cols, count)
+         elsif tile_words == :dense
+           status = iq_dense(GGUF::TYPES.index(tensor.type), data, dest + start*row_size(tensor), cols, count)
+           raise "invalid dense strips for #{tensor.name}" unless status.zero?
+@@ -65,6 +80,12 @@
+       end
+     end
+ 
++    def self.pack_strips(io, tensor, data, dest, cols, rows)
++      status = row_strips(data, dest, cols, rows)
++      raise RecodeError.new(io.path, tensor, 'its scales differ within 256 weights') if status == -2
++      raise "invalid row strips for #{tensor.name}" unless status.zero?
++    end
++
+     def self.decoder(tensor)
+       type = GGUF::TYPES.index(tensor.type)
+       ->(input, output, count) { dequantize(type, input, output, count) }

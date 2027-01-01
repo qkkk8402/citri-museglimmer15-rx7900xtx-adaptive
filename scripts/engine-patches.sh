@@ -28,7 +28,7 @@ patch_engine() {
         apply_patch_file "$1" "upstream/$pr"
     done
     local name
-    for name in profile-extras portable-shaderc dflash-stats; do
+    for name in profile-extras portable-shaderc dflash-stats gguf-read mapped-strips; do
         apply_patch_file "$1" "local/$name"
     done
     local entry opt stem env_var desc

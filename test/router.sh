@@ -13,6 +13,7 @@ cp -- "$project_dir/serve.sh" "$launcher_dir/serve.sh"
 cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s' "${CITRI_SLOT_SAVE_PATH:-}" > "$ROUTER_TEST_OUTPUT.slots"
 printf '%s' "$CITRI_PARALLEL" > "$ROUTER_TEST_OUTPUT.parallel"
 printf '%s' "$CITRI_RESPONSE_INFO" > "$ROUTER_TEST_OUTPUT.info"
 printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$@" > "$ROUTER_TEST_OUTPUT"
@@ -21,7 +22,7 @@ printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" "$TARGET
 STUB
 chmod +x "$fixture/bin/node"
 
-unset CITRI_PARALLEL CITRI_RESPONSE_INFO
+unset CITRI_CHECKPOINTS CITRI_PARALLEL CITRI_RESPONSE_INFO CITRI_SLOT_SAVE_PATH
 export PATH="$fixture/bin:$PATH"
 export ROUTER_TEST_OUTPUT="$fixture/actual"
 export WEIGHTS_DIR='models with spaces'
@@ -46,8 +47,13 @@ check_router() {
     fi
 }
 
+check_router 'checkpoints' --no-models-autoload --checkpoints image "${args[@]}"
 check_router 'the beginning' --no-models-autoload "${args[@]}"
 [[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 1 ]]
+[[ ! -s "$ROUTER_TEST_OUTPUT.slots" ]]
+mkdir 'private slots'
+CITRI_SLOT_SAVE_PATH=missing check_router 'slots' --no-models-autoload --slot-save-path 'private slots' "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.slots") == "$caller_dir/private slots" ]]
 CITRI_PARALLEL=4 check_router 'parallel' --no-models-autoload --parallel 2 "${args[@]}"
 [[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 2 ]]
 [[ $(<"$ROUTER_TEST_OUTPUT.info") == standard ]]
@@ -85,6 +91,11 @@ check_invalid() {
 check_invalid --response-info
 check_invalid --response-info unknown
 CITRI_RESPONSE_INFO=bad check_invalid
+check_invalid --checkpoints
+check_invalid --checkpoints bogus
+check_invalid --slot-save-path
+check_invalid --slot-save-path nonexistent
+check_invalid --slot-save-path "$launcher_dir/serve.sh"
 check_invalid --parallel
 check_invalid --parallel 0
 check_invalid --parallel -2
@@ -115,6 +126,7 @@ done
 cat > "$fixture/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s' "${CITRI_SLOT_SAVE_PATH:-}" > "$ROUTER_TEST_OUTPUT.slots"
 printf '%s' "$CITRI_PARALLEL" > "$ROUTER_TEST_OUTPUT.parallel"
 printf '%s' "$CITRI_RESPONSE_INFO" > "$ROUTER_TEST_OUTPUT.info"
 printf '%s\0' "$PWD" "$MMPROJ" "$PORT" "$VISION" "$CONTEXT_SIZE" "$@" > "$ROUTER_TEST_OUTPUT"
@@ -130,7 +142,8 @@ cmp "$fixture/expected" "$ROUTER_TEST_OUTPUT"
 
 (
     unset CITRI_MUSE_VERIFY_ROWS
-    CITRI_RESPONSE_INFO=full CITRI_PARALLEL=3 "$launcher_dir/serve.sh" --weights-dir 'other models'
+    CITRI_SLOT_SAVE_PATH="private slots" CITRI_RESPONSE_INFO=full CITRI_PARALLEL=3 "$launcher_dir/serve.sh" --weights-dir 'other models'
+    [[ $(<"$ROUTER_TEST_OUTPUT.slots") == "$caller_dir/private slots" ]]
     [[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 3 ]]
     [[ $(<"$ROUTER_TEST_OUTPUT.info") == full ]]
     "$launcher_dir/serve.sh" --weights-dir 'other models' --parallel 2

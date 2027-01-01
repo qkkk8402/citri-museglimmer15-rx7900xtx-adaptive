@@ -19,6 +19,8 @@ Start a local Muse Glimmer 1.5 API server.
   --mode adaptive|fixed  DFlash mode (MODE, default adaptive)
   --port PORT           Loopback port 1024–65535 (PORT, default 18653)
   --cpus LIST           CPU affinity for taskset (CPUS, default 2-5)
+  --checkpoints MODE    Extra cache checkpoints: default, image, 16k (CITRI_CHECKPOINTS)
+  --slot-save-path DIR  Enable session save/restore in an existing directory (CITRI_SLOT_SAVE_PATH)
   --parallel N          Requests taking turns on the GPU (CITRI_PARALLEL, default 1)
   --context-size N      Maximum context tokens (CONTEXT_SIZE, default 131072)
   --vision MODE         auto, gpu, cpu or off (VISION, default auto)
@@ -114,7 +116,7 @@ while (( $# )); do
         --opt=*)
             apply_opt_list "${1#--opt=}"
             ;;
-        --weights-dir|--quant|--mode|--port|--cpus|--parallel|--response-info|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
+        --weights-dir|--quant|--mode|--port|--cpus|--parallel|--checkpoints|--slot-save-path|--response-info|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
             case "$1" in
                 --weights-dir) setting=WEIGHTS_DIR ;;
                 --quant) setting=TARGET_QUANT ;;
@@ -122,6 +124,8 @@ while (( $# )); do
                 --port) setting=PORT ;;
                 --cpus) setting=CPUS ;;
                 --response-info) setting=CITRI_RESPONSE_INFO ;;
+                --checkpoints) setting=CITRI_CHECKPOINTS ;;
+                --slot-save-path) setting=CITRI_SLOT_SAVE_PATH ;;
                 --parallel) setting=CITRI_PARALLEL ;;
                 --context-size) setting=CONTEXT_SIZE ;;
                 --vision) setting=VISION ;;
@@ -156,6 +160,11 @@ case "$CITRI_RESPONSE_INFO" in
     minimal|standard|full) ;;
     *) argument_error '--response-info must be minimal, standard or full' ;;
 esac
+export CITRI_CHECKPOINTS=${CITRI_CHECKPOINTS-default}
+case "$CITRI_CHECKPOINTS" in
+    default|image|16k) ;;
+    *) argument_error '--checkpoints must be default, image or 16k' ;;
+esac
 export CITRI_PARALLEL=${CITRI_PARALLEL-1}
 [[ $CITRI_PARALLEL =~ ^[1-9][0-9]*$ ]] || argument_error '--parallel must be a positive integer'
 export TARGET_QUANT=${TARGET_QUANT:-Q4_K_XL}
@@ -178,6 +187,11 @@ fi
 [[ ${CITRI_DFLASH_STATS:-0} =~ ^[01]$ ]] || argument_error "CITRI_DFLASH_STATS must be 0 or 1"
 if [[ -n ${CITRI_DFLASH_STATS_LOG:-} && $CITRI_DFLASH_STATS_LOG != /* ]]; then
     export CITRI_DFLASH_STATS_LOG="$start_dir/$CITRI_DFLASH_STATS_LOG"
+fi
+if [[ -n ${CITRI_SLOT_SAVE_PATH:-} ]]; then
+    if [[ $CITRI_SLOT_SAVE_PATH != /* ]]; then export CITRI_SLOT_SAVE_PATH="$start_dir/$CITRI_SLOT_SAVE_PATH"; fi
+    [[ -d $CITRI_SLOT_SAVE_PATH && -w $CITRI_SLOT_SAVE_PATH && -x $CITRI_SLOT_SAVE_PATH ]] ||
+        argument_error '--slot-save-path requires an existing writable directory'
 fi
 opt_status=()
 for entry in "${local_opt_patches[@]}"; do
@@ -208,7 +222,7 @@ done
 [[ -x sysroot/usr/bin/ruby3.3 && -d "$engine" ]] || { echo 'Run ./build.sh first.' >&2; exit 1; }
 source scripts/portable-env.sh
 export PORT=${PORT:-18653}
-export CITRI_MUSE_VERIFY_ROWS=${CITRI_MUSE_VERIFY_ROWS:-1} OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=2
+export CITRI_MUSE_VERIFY_ROWS=${CITRI_MUSE_VERIFY_ROWS:-1} OMP_THREAD_LIMIT=4 OMP_NUM_THREADS=2
 mkdir -p work/tmp
 export TMPDIR="$PWD/work/tmp"
 exec taskset -c "${CPUS:-2-5}" ruby3.3 --disable-gems -I"$engine" -Ibuild/core -Ibuild/deps/lib server/server.rb "$target" "$draft" "${backend_args[@]}"

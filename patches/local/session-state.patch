@@ -1,0 +1,74 @@
+--- a/citri/prompt_cache.rb
++++ b/citri/prompt_cache.rb
+@@ -288,7 +288,7 @@
+ 
+     private
+ 
+-    def write_session(path)
++    def write_session(path, session_id: nil)
+       raise ArgumentError, 'this engine cannot save sessions' unless respond_to?(:fingerprint)
+       join_pending_snapshot
+       tokens = live_tokens if @target
+@@ -296,6 +296,7 @@
+       live = states.map { |state| state.snapshot(**on) }
+       points = @checkpoints.sort.map { |position, block| [position, @blocks.read(block)] }
+       bytes = SessionFile.write(path, fingerprint: fingerprint, tokens: tokens, live: live, checkpoints: points,
++                                session_id: session_id, prompt_end: @prompt_end.clamp(0, tokens.size),
+                                 kv: ->(io) { @target.transfer_kv(tokens.size, io, **on) })
+       [tokens.size, bytes]
+     end
+@@ -324,7 +325,8 @@
+         points.shift until points.empty? || points.size*state_bytes <= @budget
+         evict_for(points.size*state_bytes)
+         @checkpoints = points.to_h { |position, snapshots| [position, @blocks.add(state_bytes, snapshots)] }
+-        @prompt_end = @checkpoints.keys.max || tokens.size
++        yield saved['session_id'] if block_given?
++        @prompt_end = saved.fetch('prompt_end') { @checkpoints.keys.max || tokens.size }
+         @saved = false
+         [tokens.size, io.size]
+       end
+--- a/citri/session_file.rb
++++ b/citri/session_file.rb
+@@ -16,7 +16,7 @@
+ 
+     module_function
+ 
+-    def write(path, fingerprint:, tokens:, kv:, live:, checkpoints:)
++    def write(path, fingerprint:, tokens:, kv:, live:, checkpoints:, prompt_end: nil, session_id: nil)
+       temporary = "#{path}.#{Random.rand(1 << 64).to_s(16)}.tmp"
+       File.open(temporary, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |io|
+         kv.call(io)
+@@ -30,9 +30,15 @@
+             {'sizes' => parts.map(&:bytesize), 'meta' => encode(meta)}
+           end
+         end
++        # Keep the live state in its original place for older readers.
++        shared = checkpoints.last == [tokens.size, live]
++        checkpoints = checkpoints[0...-1] if shared
+         manifest = {'version' => VERSION, 'fingerprint' => fingerprint, 'tokens' => tokens,
+                     'kv_bytes' => at, 'live' => save.call(live),
+                     'checkpoints' => checkpoints.map { |position, snapshots| [position, save.call(snapshots)] }}
++        manifest['live_checkpoint'] = true if shared
++        manifest['session_id'] = session_id if session_id
++        manifest['prompt_end'] = prompt_end if prompt_end
+         json = JSON.generate(manifest)
+         io.pwrite(json, at)
+         io.pwrite(MAGIC + [VERSION, at, json.bytesize].pack('L<Q<Q<'), at + json.bytesize)
+@@ -67,8 +73,15 @@
+           [parts, decode(snapshot['meta'])]
+         end
+       end
+-      manifest.merge('live' => load.call(manifest.fetch('live')),
+-                     'checkpoints' => manifest.fetch('checkpoints').map { |position, snapshots| [position, load.call(snapshots)] })
++      count = manifest.fetch('tokens').size
++      if manifest.key?('prompt_end')
++        pos = manifest['prompt_end']
++        raise ArgumentError, 'invalid prompt end' unless pos.is_a?(Integer) && pos.between?(0, count)
++      end
++      live = load.call(manifest.fetch('live'))
++      points = manifest.fetch('checkpoints').map { |position, snapshots| [position, load.call(snapshots)] }
++      points << [count, live] if manifest['live_checkpoint'] == true
++      manifest.merge('live' => live, 'checkpoints' => points)
+     end
+ 
+     # Plain JSON values stay as they are; strings, symbols and hashes are

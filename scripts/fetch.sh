@@ -43,5 +43,6 @@ gem_lib rackup-2.3.1 6c79c26753778e90983761d677a48937ee3192b3ffef6bc963c0950f946
 gem_lib webrick-1.9.2 beb4a15fc474defed24a3bda4ffd88a490d517c9e4e6118c3edce59e45864131
 echo "$core_revision" >core.revision
 check_core engine core
+apply_patch_file core local/session-state
 patch_engine engine
 echo "$revision" > engine.revision

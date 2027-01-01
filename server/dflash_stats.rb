@@ -69,7 +69,11 @@ module AdaptiveDFlashStats
     if detailed
       @stats_instance = SecureRandom.uuid
       extend AdaptiveRequestStats::Preparation
-      @cache&.extend(AdaptiveRequestStats::Cache)
+      @images&.extend(AdaptiveRequestStats::ImageTiming)
+      if @cache
+        @cache.extend(AdaptiveRequestStats::Cache)
+        @cache.slot_logger = ->(event) { log_slot(path, event) }
+      end
     end
   end
 
@@ -83,7 +87,7 @@ module AdaptiveDFlashStats
 
   def complete(prepared, request, limit, timings, &emit)
     if @stats_instance && (trace = AdaptiveRequestStats.current)
-      trace.begin_request(prepared, request, limit, context_size)
+      trace.begin_request(prepared, request, limit, context_size, @message_start)
       timings.extend(AdaptiveRequestStats::Timings)
       timings.request_trace = trace
     end
@@ -120,12 +124,22 @@ module AdaptiveDFlashStats
     end
   end
 
+  # A save can be the final operation before shutdown. Keep the request
+  # stream compatible with readers expecting one completion per line.
+  def log_slot(path, event)
+    row = event.merge(instance_id: @stats_instance, timestamp: Time.now.utc.iso8601(3))
+    File.open("#{path}.slots.jsonl", 'a', 0600) { |file| file.puts(JSON.generate(row)) }
+  rescue SystemCallError, IOError, JSON::GeneratorError => e
+    warn "Slot statistics: #{e.class}"
+  end
+
   def log_stats(base, reason, timings, trace)
     record = @adaptive_response_metadata.merge(
       timestamp: Time.now.utc.iso8601(3), id: base[:id], model: base[:model],
       quant: ENV.fetch('TARGET_QUANT', 'Q4_K_XL'), finish_reason: reason, timings: timings
     )
     record.update(trace.finish, schema: 2, instance_id: @stats_instance) if trace
+    record[:startup_ms] = @startup_ms if trace && @startup_ms
     @stats_log.write(JSON.generate(record) << "\n")
   rescue SystemCallError, IOError, JSON::GeneratorError => e
     warn "DFlash statistics: #{e.message}"

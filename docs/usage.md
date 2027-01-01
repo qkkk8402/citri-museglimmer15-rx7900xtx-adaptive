@@ -51,6 +51,18 @@ mkdir -p work
 
 `/props`、生成応答（`minimal` を除く）、統計ログの `engine_options.parallel` で設定を確認できます。効果の比較には詳細ログの `phases.admission_ms`（生成枠待ち）、`gpu_wait_ms`（最初の GPU 待ち）、`first_token_ms`、`total_ms` を使います。生成中に他のリクエストへ GPU を譲った時間は `timings.predicted_ms` から除外されます。
 
+### 履歴が途中で変わる場合のチェックポイント
+
+`--checkpoints MODE`（環境変数 `CITRI_CHECKPOINTS`）で、長いチャットの途中から計算を再開できる位置を増やせます。
+
+| MODE | 動作 |
+|---|---|
+| `default` | 上流の配置を維持（既定） |
+| `image` | 最初の画像の前に長いテキストがある場合、画像の少し手前のバッチ境界にも保存。履歴から画像が取り除かれる場合向け |
+| `16k` | システム指示の後の長い prefill 区間を最大約16Kごとに分割。文書の途中からの書き換えや短縮向け |
+
+追加1か所につき今回の構成ではホスト側に約138 MiBを使い、セッション退避ファイルも大きくなります。既存のキャッシュ予算は変わりません。通常の追記だけなら既定のまま使えます。入力の分割位置の変更で丸め誤差による出力差が生じる場合があります。
+
 ### 生成設定
 
 上流の #44・#47 を含むスケジュールを使います。Q4_K_XL の再符号化経路では、49トークン以上の端数を64刻みで処理します。旧オプションの移行先は[退避一覧](../patches/archive/v0.5.3/README.md)を参照してください。
@@ -109,6 +121,30 @@ JSONL は既存の投機統計に次の情報を加えます（`schema: 2`）。
 - `phases` は CPU 側の経過時間です。準備開始から初回トークンの計算までが `first_token_ms`、生成処理終了までが `total_ms` です。HTTP 転送や表示を待つ時間は含みません。`prepare_ms` は入力整形とトークン化、`admission_ms` は生成枠への入場、`gpu_wait_ms` は最初の GPU ロック待ち、`select_ms` はキャッシュ選択、`restore_ms` は状態の復元、`generation_ms` は準備後の生成処理全体です。範囲が重なるため合算はできません。
 - `cache.previous_id` は同じキャッシュで直近に生成処理を終えた応答の ID、`idle_ms` はそこから今回の GPU ロック取得までの経過時間です。同じクライアントや会話とは限りません。並行動作時はファイルの行順と処理順が異なる場合があります。
 - `cache` の `slots`、`sessions`、`used_bytes`、`budget_bytes` は選択前の GPU スロット数、退避セッション数、ホスト側キャッシュの使用量と予算です。`drops_total` はチェックポイントをコアの drop 処理で削除した累積回数です。すべての解放を数える値ではありません。
+
+- `startup_ms` は同一 `instance_id` で共通です。`engine` はエンジン初期化全体、`plan` はメモリ計画、`after_plan` は計画後から初期化完了まで（重み変換や転送を含む）です。ルーターの起動や HTTP 待機時間は含みません。
+- `cache.checkpoint_mode` は指定した配置、`checkpoint_positions` は選択前のアクティブなセッションの保存位置、`budget_drops` は処理中に予算確保のため drop した回数（発生時のみ）です。`gpu_session_bytes` は GPU 1枠の最大容量で、実使用量と異なります。
+- ファイル復元直後の最初の生成には `cache.file_restore` が付きます。`tokens` は復元長、`reused_n` はそのリクエストで復元したスロットから再利用した長さです。`copy_from_slot` は別スロットに先頭部分をコピーするときのコピー元です。
+- 保存直後にプロセスが終了する場合にも記録を残すため、詳細統計が有効な場合はセッション処理を別ファイル `FILE.slots.jsonl` に追記します。例は `work/stats.jsonl.slots.jsonl` です。保存・復元の成否、処理時間、成功時のトークン数とバイト数、スロット番号を記録します。ファイル名、トークン列、本文は含みません。入力検証で拒否した操作は含みません。
+
+#### Hermes などで並行実行と再起動を調べる場合
+
+`--stats-log work/stats.jsonl` を有効にしたまま、再起動後も同じ出力先を使ってください。分析時には次の2ファイルを一緒にコピーします。セッション本体のコピーは不要です。
+
+```bash
+python3 tools/summarize-stats.py work/stats.jsonl
+# 保存・復元ログを別名でコピーした場合
+python3 tools/summarize-stats.py work/stats.jsonl --slots work/handoff.jsonl
+```
+
+- `stats.jsonl.slots.jsonl` の `session_id` は詳細統計を有効にして保存するたびに生成するランダムな UUID です。セッションファイルにも格納され、復元と初回生成の `cache.file_restore.session_id` を結びます。以前のファイルでは省略されます。保存時に直前の生成との対応が確認できた場合は `request_id` も残ります。`prompt_end` は初回生成に使う最後の入力トークンの位置です。
+- `slot_lengths` は GPU スロット番号順のトークン数です。保存・復元イベントと生成前の `cache` に記録し、選択前のスロットを `cache.active_slot` で示します。集計では保存時により長い別スロットがあった回数も表示します。長い方が本来の会話かどうかは、復元後の一致長などと合わせて判断します。
+- `cache.gpu_handoffs` は GPU を譲った回数、`phases.gpu_resume_wait_ms` はその後の再取得待ちの合計です。最初の待ち時間は `gpu_wait_ms` に分けます。リクエスト間で時間が重なるため、合計は実経過時間と異なります。
+- `request.message_starts` は整形後の各メッセージの [開始トークン位置, ロール] です。位置は0始まりです。先頭のシステム部分、分割された assistant の発話、最後の生成開始用ヘッダーも含みます。境界とロールの個数が揃わない場合は省略します。集計のロール別再計算量は最長一致の直後の位置で分類し、変更原因までは特定しません。
+- `request.image_ranges` は画像トークンの連続区間 [開始, 終了) です。`cache.images_encoded` は重複やキャッシュ再利用を除いた実際の変換数、`phases.image_encode_ms` は変換対象の判定や必要な初期化を含む呼び出し時間です。画像付きリクエストだけに記録します。
+- `cache.dropped_positions` は生成中の予算確保で削除したチェックポイントの位置です。共有ブロックは1回として数えます。
+
+詳細統計では整形済みチャットとトークン列を走査します。再トークン化や GPU からの追加転送は行いません。
 
 #### 全量 prefill の調べ方
 
@@ -217,6 +253,29 @@ npm run manager -- --llm-backend llama.cpp --llama-url http://127.0.0.1:18653
 Pi の OpenAI 互換 Base URL は同一ホストなら `http://127.0.0.1:8090/llama/v1`、モデル ID は `muse-glimmer-1.5-30b` です。ComfyUI の既定接続先は `http://127.0.0.1:8188` です。
 
 起動時は単一モデル用のルーターだけが待機します。初回推論時にマネージャーが明示的にロードします。待機中に Citri へ直接推論を送ると HTTP 503 を返します。ロードと解放の受付は非同期です。`GET /models` の `data[0].status.value` で状態を確認できます。解放時には推論プロセスを終了するため、KV キャッシュも消えます。再ロード時も同じ画像入力・コンテキスト設定が適用されます。
+
+### セッションの保存と復元
+
+[llama-server のスロット API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) と同じ形式で、Citri の現在のセッションを保存・復元できます。単独起動とルーター経由の両方で、既存の専用ディレクトリを `--slot-save-path DIR` または `CITRI_SLOT_SAVE_PATH` で指定します。相対パスの基準は起動時の作業ディレクトリです。未指定時は保存・復元が無効です（HTTP 501）。
+
+```bash
+install -d -m 700 "${XDG_RUNTIME_DIR:?}/citri-slots"
+./serve.sh --slot-save-path "$XDG_RUNTIME_DIR/citri-slots"
+```
+
+以下は Citri に直接送る例です。ルーター経由ではモデルが `loaded` になってから操作します。
+
+```bash
+# 推論終了後、プロセス停止やアンロードの前に保存し、成功を確認する
+curl -fsS --json '{"filename":"main.bin"}' 'http://127.0.0.1:18653/slots/0?action=save'
+
+# 同じ設定・保存先で再起動して、次の推論の前に復元する
+curl -fsS --json '{"filename":"main.bin"}' 'http://127.0.0.1:18653/slots/0?action=restore'
+```
+
+- 保存時は `n_saved`、`n_written`、`timings.save_ms`、復元時は `n_restored`、`n_read`、`timings.restore_ms` を返します。保存・復元は明示的な操作で、切り替え時に自動実行されません。
+- `GET /slots` で確認できる保存対象は `--parallel 2` でも現在の1セッション（ID 0）です。途中で別の推論が入ると保存対象が変わることがあります。`action=erase` は未対応です。
+- ファイル形式は Citri 専用です。モデル、制御ベクトル、画像設定などが異なる構成では保存先を分けてください。トークン列を含むため、信頼できるクライアントだけにアクセスを許可し、不要なファイルは削除してください。同名で保存すると上書きされます。
 
 ## 画像入力（mmproj）
 
