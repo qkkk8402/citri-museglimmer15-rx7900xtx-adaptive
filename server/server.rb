@@ -5,6 +5,7 @@ require 'rackup'
 require 'citri/engine/museglimmer15/rx7900xtx'
 require_relative 'engine_identity'
 require_relative 'dflash_stats'
+require_relative 'slot_save'
 
 
 class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
@@ -34,7 +35,8 @@ class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
 
   def engine_settings
     vision = @images ? (ENV['CITRI_VISION_GPU'] == '1' ? 'gpu' : 'cpu') : 'off'
-    super.merge(@cache.adaptive_settings, quant: ENV.fetch('TARGET_QUANT', 'Q4_K_XL'),
+    super.merge(@cache.adaptive_settings, slot_save_mode: ENV.fetch('CITRI_SLOT_SAVE_MODE', 'full'),
+                quant: ENV.fetch('TARGET_QUANT', 'Q4_K_XL'),
                 dflash2: !!@draft, prefill_batch: MuseGlimmer::RING_SLACK,
                 kv: {sliding: 'bf16-as-f16', full: 'asymmetric-q4'}, vision: vision,
                 time_slice_ms: (Citri::GPULock::SLICE * 1000).round)
@@ -102,9 +104,13 @@ warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" :
 engine = LocalGlimmer.new(recode: ENV.fetch('TARGET_QUANT', 'Q4_K_XL') == 'Q4_K_XL', model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
                           model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
                           response_info: ENV.fetch('CITRI_RESPONSE_INFO', 'standard'),
+                          cache_size: Integer(ENV.fetch('CITRI_CACHE_SIZE', '4096'), 10),
                           parallel: Integer(ENV.fetch('CITRI_PARALLEL', '1'), 10), cvec_settings: cvec_settings)
 begin
-  engine.slot_save_path = ENV['CITRI_SLOT_SAVE_PATH'] unless ENV['CITRI_SLOT_SAVE_PATH'].to_s.empty?
+  unless ENV['CITRI_SLOT_SAVE_PATH'].to_s.empty?
+    engine.slot_save_path = ENV['CITRI_SLOT_SAVE_PATH']
+    AdaptiveSlotSave.install(engine.prompt_cache, ENV.fetch('CITRI_SLOT_SAVE_MODE', 'full'))
+  end
   AdaptiveDFlashStats.install(engine)
   Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: [8, engine.parallel].max) do |server|
     %w[TERM INT].each { |sig| trap(sig) { server.shutdown } }

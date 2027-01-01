@@ -11,7 +11,8 @@ def ratio(a, b):
 
 
 def summarize_slots(path, requests, first_uses):
-    events, saves = Counter(), {}
+    events, saves, modes = Counter(), {}, Counter()
+    redirected = set()
     with path.open("rb") as stream:
         for raw in stream:
             try:
@@ -31,6 +32,12 @@ def summarize_slots(path, requests, first_uses):
             if action == "save":
                 if sid:
                     saves[sid] = event.get("request_id")
+                if "save_mode" in event:
+                    modes[event["save_mode"]] += 1
+                    events["kept"] += event["checkpoints_saved"]
+                    events["available"] += event["checkpoints_available"]
+                    if sid and event["active_slot"] != event["slot"]:
+                        redirected.add(sid)
                 if event.get("slot_lengths"):
                     events["observed"] += 1
                     events["shorter"] += max(event["slot_lengths"]) > event["tokens"]
@@ -41,7 +48,12 @@ def summarize_slots(path, requests, first_uses):
         print("Session", action, "success", events[action], "failed", events[action, "failed"],
               "mean success ms", ratio(events[action, "ms"], events[action]))
     print("Restores linked to save", events["linked"], "with source request", events["source"],
-          "first uses linked to save", sum(sid in saves for sid in first_uses))
+          "first uses linked to save", sum(sid in saves for sid, _ in first_uses))
+    if modes:
+        print("Save modes", dict(modes), "checkpoints kept", events["kept"], "of", events["available"])
+        uses = [n for sid, n in first_uses if sid in redirected]
+        print("Alternate slot saves", len(redirected), "first requests seen", len(uses),
+              "nonzero reuse", sum(n > 0 for n in uses), "tokens reused", sum(uses))
     if events["observed"]:
         print("Saves with longer alternative slot", events["shorter"], "of", events["observed"])
     if events["invalid"]:
@@ -117,7 +129,7 @@ def main():
                         break
             restored = c.get("file_restore")
             if restored and "reused_n" in restored:
-                first_uses.append(restored.get("session_id"))
+                first_uses.append((restored.get("session_id"), restored["reused_n"]))
                 totals["restores"] += 1
                 totals["reused"] += restored["reused_n"]
                 totals["restored"] += restored["tokens"]

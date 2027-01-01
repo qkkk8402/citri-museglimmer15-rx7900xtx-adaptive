@@ -13,6 +13,8 @@ cp -- "$project_dir/serve.sh" "$launcher_dir/serve.sh"
 cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s' "$CITRI_CACHE_SIZE" > "$ROUTER_TEST_OUTPUT.cache"
+printf '%s' "$CITRI_SLOT_SAVE_MODE" > "$ROUTER_TEST_OUTPUT.save_mode"
 printf '%s' "${CITRI_SLOT_SAVE_PATH:-}" > "$ROUTER_TEST_OUTPUT.slots"
 printf '%s' "$CITRI_PARALLEL" > "$ROUTER_TEST_OUTPUT.parallel"
 printf '%s' "$CITRI_RESPONSE_INFO" > "$ROUTER_TEST_OUTPUT.info"
@@ -22,7 +24,7 @@ printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" "$TARGET
 STUB
 chmod +x "$fixture/bin/node"
 
-unset CITRI_CHECKPOINTS CITRI_PARALLEL CITRI_RESPONSE_INFO CITRI_SLOT_SAVE_PATH
+unset CITRI_CACHE_SIZE CITRI_SLOT_SAVE_MODE CITRI_CHECKPOINTS CITRI_PARALLEL CITRI_RESPONSE_INFO CITRI_SLOT_SAVE_PATH
 export PATH="$fixture/bin:$PATH"
 export ROUTER_TEST_OUTPUT="$fixture/actual"
 export WEIGHTS_DIR='models with spaces'
@@ -51,6 +53,14 @@ check_router 'checkpoints' --no-models-autoload --checkpoints image "${args[@]}"
 check_router 'the beginning' --no-models-autoload "${args[@]}"
 [[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 1 ]]
 [[ ! -s "$ROUTER_TEST_OUTPUT.slots" ]]
+[[ $(<"$ROUTER_TEST_OUTPUT.save_mode") == full ]]
+[[ $(<"$ROUTER_TEST_OUTPUT.cache") == 4096 ]]
+CITRI_CACHE_SIZE=1024 check_router 'cache size' --no-models-autoload --cache-size 8192 "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.cache") == 8192 ]]
+check_router 'compact' --no-models-autoload --slot-save-mode compact "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.save_mode") == compact ]]
+check_router 'adaptive save' --no-models-autoload --slot-save-mode adaptive "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.save_mode") == adaptive ]]
 mkdir 'private slots'
 CITRI_SLOT_SAVE_PATH=missing check_router 'slots' --no-models-autoload --slot-save-path 'private slots' "${args[@]}"
 [[ $(<"$ROUTER_TEST_OUTPUT.slots") == "$caller_dir/private slots" ]]
@@ -93,6 +103,11 @@ check_invalid --response-info unknown
 CITRI_RESPONSE_INFO=bad check_invalid
 check_invalid --checkpoints
 check_invalid --checkpoints bogus
+check_invalid --cache-size
+check_invalid --cache-size 12GB
+check_invalid --cache-size -1
+check_invalid --slot-save-mode
+check_invalid --slot-save-mode unknown
 check_invalid --slot-save-path
 check_invalid --slot-save-path nonexistent
 check_invalid --slot-save-path "$launcher_dir/serve.sh"
@@ -126,6 +141,8 @@ done
 cat > "$fixture/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s' "$CITRI_CACHE_SIZE" > "$ROUTER_TEST_OUTPUT.cache"
+printf '%s' "$CITRI_SLOT_SAVE_MODE" > "$ROUTER_TEST_OUTPUT.save_mode"
 printf '%s' "${CITRI_SLOT_SAVE_PATH:-}" > "$ROUTER_TEST_OUTPUT.slots"
 printf '%s' "$CITRI_PARALLEL" > "$ROUTER_TEST_OUTPUT.parallel"
 printf '%s' "$CITRI_RESPONSE_INFO" > "$ROUTER_TEST_OUTPUT.info"

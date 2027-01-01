@@ -40,6 +40,7 @@ args=(ruby3.3 --disable-gems -Ibuild/engine/lib -Ibuild/core -Ibuild/deps/lib -r
 ruby3.3 --disable-gems -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" test/engine_identity.rb
 ruby3.3 --disable-gems -Ibuild/core -Ibuild/deps/lib -I"${minitest[0]}" test/request_stats.rb
 ruby3.3 --disable-gems -Ibuild/core -I"${minitest[0]}" test/session_state.rb
+ruby3.3 --disable-gems -Ibuild/core -I"${minitest[0]}" test/slot_save.rb
 "${args[@]}" test/mapped_strips.rb
 ruby3.3 --disable-gems -I"${minitest[0]}" test/checkpoints.rb
 ruby3.3 --disable-gems -Ibuild/engine/lib test/gguf_read.rb

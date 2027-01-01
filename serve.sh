@@ -20,8 +20,10 @@ Start a local Muse Glimmer 1.5 API server.
   --port PORT           Loopback port 1024–65535 (PORT, default 18653)
   --cpus LIST           CPU affinity for taskset (CPUS, default 2-5)
   --checkpoints MODE    Extra cache checkpoints: default, image, 16k (CITRI_CHECKPOINTS)
+  --slot-save-mode MODE full (default), compact or adaptive (CITRI_SLOT_SAVE_MODE)
   --slot-save-path DIR  Enable session save/restore in an existing directory (CITRI_SLOT_SAVE_PATH)
   --parallel N          Requests taking turns on the GPU (CITRI_PARALLEL, default 1)
+  --cache-size MIB      Host prompt cache budget (CITRI_CACHE_SIZE, default 4096)
   --context-size N      Maximum context tokens (CONTEXT_SIZE, default 131072)
   --vision MODE         auto, gpu, cpu or off (VISION, default auto)
   --mmproj FILE         Use a specific vision projector (MMPROJ)
@@ -116,7 +118,7 @@ while (( $# )); do
         --opt=*)
             apply_opt_list "${1#--opt=}"
             ;;
-        --weights-dir|--quant|--mode|--port|--cpus|--parallel|--checkpoints|--slot-save-path|--response-info|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
+        --weights-dir|--quant|--mode|--port|--cpus|--parallel|--checkpoints|--slot-save-path|--slot-save-mode|--response-info|--cache-size|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
             case "$1" in
                 --weights-dir) setting=WEIGHTS_DIR ;;
                 --quant) setting=TARGET_QUANT ;;
@@ -125,8 +127,10 @@ while (( $# )); do
                 --cpus) setting=CPUS ;;
                 --response-info) setting=CITRI_RESPONSE_INFO ;;
                 --checkpoints) setting=CITRI_CHECKPOINTS ;;
+                --slot-save-mode) setting=CITRI_SLOT_SAVE_MODE ;;
                 --slot-save-path) setting=CITRI_SLOT_SAVE_PATH ;;
                 --parallel) setting=CITRI_PARALLEL ;;
+                --cache-size) setting=CITRI_CACHE_SIZE ;;
                 --context-size) setting=CONTEXT_SIZE ;;
                 --vision) setting=VISION ;;
                 --mmproj) setting=MMPROJ ;;
@@ -165,6 +169,13 @@ case "$CITRI_CHECKPOINTS" in
     default|image|16k) ;;
     *) argument_error '--checkpoints must be default, image or 16k' ;;
 esac
+export CITRI_SLOT_SAVE_MODE=${CITRI_SLOT_SAVE_MODE-full}
+case "$CITRI_SLOT_SAVE_MODE" in
+    full|compact|adaptive) ;;
+    *) argument_error '--slot-save-mode must be full, compact or adaptive' ;;
+esac
+export CITRI_CACHE_SIZE=${CITRI_CACHE_SIZE-4096}
+[[ $CITRI_CACHE_SIZE =~ ^(0|[1-9][0-9]*)$ ]] || argument_error '--cache-size must be a nonnegative integer in MiB'
 export CITRI_PARALLEL=${CITRI_PARALLEL-1}
 [[ $CITRI_PARALLEL =~ ^[1-9][0-9]*$ ]] || argument_error '--parallel must be a positive integer'
 export TARGET_QUANT=${TARGET_QUANT:-Q4_K_XL}

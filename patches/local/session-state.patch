@@ -1,23 +1,33 @@
 --- a/citri/prompt_cache.rb
 +++ b/citri/prompt_cache.rb
-@@ -288,7 +288,7 @@
+@@ -288,15 +288,21 @@
  
      private
  
 -    def write_session(path)
++    def session_for_save = [@slot, @prompt_end, @checkpoints]
++
 +    def write_session(path, session_id: nil)
        raise ArgumentError, 'this engine cannot save sessions' unless respond_to?(:fingerprint)
        join_pending_snapshot
-       tokens = live_tokens if @target
-@@ -296,6 +296,7 @@
-       live = states.map { |state| state.snapshot(**on) }
-       points = @checkpoints.sort.map { |position, block| [position, @blocks.read(block)] }
+-      tokens = live_tokens if @target
++      slot, prompt_end, checkpoints = session_for_save if @target
++      tokens = tokens_in(slot) if @target
+       raise ArgumentError, 'there is no session to save' if tokens.nil? || tokens.empty?
+-      live = states.map { |state| state.snapshot(**on) }
+-      points = @checkpoints.sort.map { |position, block| [position, @blocks.read(block)] }
++      options = slot_option(slot)
++      live = states.map { |state| state.snapshot(**options) }
++      points = checkpoints.sort.map { |position, block| [position, @blocks.read(block)] }
        bytes = SessionFile.write(path, fingerprint: fingerprint, tokens: tokens, live: live, checkpoints: points,
-+                                session_id: session_id, prompt_end: @prompt_end.clamp(0, tokens.size),
-                                 kv: ->(io) { @target.transfer_kv(tokens.size, io, **on) })
+-                                kv: ->(io) { @target.transfer_kv(tokens.size, io, **on) })
++                                session_id: session_id, prompt_end: prompt_end.clamp(0, tokens.size),
++                                kv: ->(io) { @target.transfer_kv(tokens.size, io, **options) })
++      yield slot, prompt_end, points.size if block_given?
        [tokens.size, bytes]
      end
-@@ -324,7 +325,8 @@
+ 
+@@ -324,7 +330,8 @@
          points.shift until points.empty? || points.size*state_bytes <= @budget
          evict_for(points.size*state_bytes)
          @checkpoints = points.to_h { |position, snapshots| [position, @blocks.add(state_bytes, snapshots)] }

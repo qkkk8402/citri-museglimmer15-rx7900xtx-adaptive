@@ -155,7 +155,14 @@ module AdaptiveRequestStats
     def write_session(path)
       measure_slot(:save) do |event|
         event[:session_id] = SecureRandom.uuid
-        super(path, session_id: event[:session_id])
+        super(path, session_id: event[:session_id]) do |slot, prompt_end, count|
+          event.update(slot: slot, active_slot: @slot, prompt_end: prompt_end,
+                       save_mode: respond_to?(:slot_save_mode, true) ? slot_save_mode : 'full',
+                       checkpoints_saved: count, checkpoints_available: checkpoints_in(slot).size)
+          source = @stats_by_slot&.fetch(slot, nil)
+          used = slot == @slot ? @used : @residents[slot].used
+          event[:request_id] = source[:id] if source && source[:used] == used
+        end
       end
     end
 
@@ -176,13 +183,10 @@ module AdaptiveRequestStats
     ensure
       event.update(success: !!result, ms: (AdaptiveRequestStats.now - started).round(3))
       if result
-        event.update(tokens: result.first, bytes: result.last, slot: @slot)
+        event.update(tokens: result.first, bytes: result.last)
         event[:slot_lengths] = slot_lengths
-        event[:prompt_end] = @prompt_end
-        if action == :save && @stats_last && @stats_last[:slot] == @slot && @stats_last[:used] == @used
-          event[:request_id] = @stats_last[:id]
-        end
         if action == :restore
+          event.update(slot: @slot, prompt_end: @prompt_end)
           @stats_restored = event
           @stats_last = nil
         end
@@ -219,8 +223,11 @@ module AdaptiveRequestStats
       begin
         super
       ensure
-        @stats_last = {id: trace.id, ended: AdaptiveRequestStats.now, system: system_end,
-                       slot: @slot, used: @used} if @target
+        if @target && @request.equal?(turn)
+          @stats_last = {id: trace.id, ended: AdaptiveRequestStats.now, system: system_end,
+                         slot: @slot, used: @used}
+          (@stats_by_slot ||= {})[@slot] = @stats_last
+        end
       end
     end
 
@@ -312,7 +319,7 @@ module AdaptiveRequestStats
     end
 
     def release_graph
-      @stats_last = @stats_restored = nil
+      @stats_by_slot = @stats_last = @stats_restored = nil
       super
     end
 

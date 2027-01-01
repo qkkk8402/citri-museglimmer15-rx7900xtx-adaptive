@@ -51,6 +51,14 @@ mkdir -p work
 
 `/props`、生成応答（`minimal` を除く）、統計ログの `engine_options.parallel` で設定を確認できます。効果の比較には詳細ログの `phases.admission_ms`（生成枠待ち）、`gpu_wait_ms`（最初の GPU 待ち）、`first_token_ms`、`total_ms` を使います。生成中に他のリクエストへ GPU を譲った時間は `timings.predicted_ms` から除外されます。
 
+### ホスト側キャッシュの容量
+
+[長文推論、保存先選択、RAM 予算の実測](session-evaluation.md)
+
+`--cache-size MIB`（`CITRI_CACHE_SIZE`、既定値 4096）で、CPU 側の RAM に保持するチェックポイントと退避済み KV の合計予算を指定します。単位は MiB です。たとえば 8 GiB は `--cache-size 8192` です。0 にするとホスト側の退避・チェックポイントに使える容量がなくなります。GPU 上の現在の状態は引き続き利用できます。
+
+この値は GPU 常駐枠数やコンテキスト長を変えません。プロセス全体のメモリ使用上限でもありません。セッションの保存先が tmpfs の場合、保存ファイルと復元時の一時メモリについても別に空きを確保してください。設定値は `/props` の `engine_settings.cache_size_mib`、詳細ログでは `cache.budget_bytes` と `cache.used_bytes` で予算と選択前の使用量を確認できます。
+
 ### 履歴が途中で変わる場合のチェックポイント
 
 `--checkpoints MODE`（環境変数 `CITRI_CHECKPOINTS`）で、長いチャットの途中から計算を再開できる位置を増やせます。
@@ -263,6 +271,18 @@ install -d -m 700 "${XDG_RUNTIME_DIR:?}/citri-slots"
 ./serve.sh --slot-save-path "$XDG_RUNTIME_DIR/citri-slots"
 ```
 
+`--slot-save-mode MODE`（`CITRI_SLOT_SAVE_MODE`）でファイルに保存するセッションとチェックポイントを選べます。更新後はコアのパッチを適用するために再ビルドしてください。pi-comfy-handoff では対象モデルの既存の `args` に `"--slot-save-mode", "adaptive"` を追加します。保存先指定と `preserveSession` も引き続き必要です。
+
+| モード | 保存対象 | チェックポイント |
+|---|---|---|
+| `full`（既定） | 現在のセッション | すべて |
+| `compact` | 現在のセッション | 最大4か所 |
+| `adaptive`（実験用） | 並行処理時に継続中の別セッションを優先する場合あり | `compact` と同じ |
+
+- `compact` はシステム境界（識別できなければ最古の位置）、最初の画像の手前、直近の入力末尾、現在位置について、存在するチェックポイントだけをファイルに残します。現在の KV と状態は全量を保存します。実行中のメモリ上のチェックポイントは削除しません。復元後に古い発話を編集すると再計算が増えることがあります。
+- `adaptive` はキャッシュ再利用を許可した生成同士が GPU を交代した場合に使います。最後に完了した生成の再利用量がゼロで、その実行中に直前に完了した別の生成がシステム部分を超えて再利用し、その状態が別の GPU スロットに残っている場合だけ、そちらを保存します。補助処理の種類は判定しません。別の会話が並行していれば、意図と違う会話を保存する可能性があります。明示的に現在の会話を保存したい場合は `full` または `compact` を使ってください。
+- 詳細統計の保存イベントに `save_mode`、選択前の `active_slot`、実際の保存元 `slot`、`checkpoints_available`、`checkpoints_saved` を記録します。いずれも内部スロットの情報で、API の ID は常に 0 です。保存形式は全モード共通です。
+
 以下は Citri に直接送る例です。ルーター経由ではモデルが `loaded` になってから操作します。
 
 ```bash
@@ -274,7 +294,7 @@ curl -fsS --json '{"filename":"main.bin"}' 'http://127.0.0.1:18653/slots/0?actio
 ```
 
 - 保存時は `n_saved`、`n_written`、`timings.save_ms`、復元時は `n_restored`、`n_read`、`timings.restore_ms` を返します。保存・復元は明示的な操作で、切り替え時に自動実行されません。
-- `GET /slots` で確認できる保存対象は `--parallel 2` でも現在の1セッション（ID 0）です。途中で別の推論が入ると保存対象が変わることがあります。`action=erase` は未対応です。
+- `GET /slots` で確認できる保存対象は `--parallel 2` でも1セッション（ID 0）です。途中で別の推論が入ると保存対象が変わることがあります。`action=erase` は未対応です。
 - ファイル形式は Citri 専用です。モデル、制御ベクトル、画像設定などが異なる構成では保存先を分けてください。トークン列を含むため、信頼できるクライアントだけにアクセスを許可し、不要なファイルは削除してください。同名で保存すると上書きされます。
 
 ## 画像入力（mmproj）
