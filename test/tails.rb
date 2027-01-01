@@ -5,6 +5,7 @@ class TailProbe < Citri::Engine::MuseGlimmer15::RX7900XTX::MuseVerifier
   def initialize(batch, widest: 16)
     @batch, @capacity, @position, @calls = batch, 131072, 0, []
     @widest = widest
+    @tail_widths = [128, 256, 384] # Compact projections. Upstream tests cover 64-token strips.
   end
   def set_tail_resident(*) = nil
   def forward(ids, mode, head, pad: ids.size)

@@ -14,12 +14,13 @@ apply_patch_file() {
     patch -d "$dir" --forward --batch --fuzz=0 -p1 < "$file"
 }
 
-upstream_prs=(37 38 40)
+upstream_prs=(46 51 52 53)
 
-# Opt-in local patches (default off). Used by the build, --opt and the API metadata.
-# To retire a patch, delete its file under patches/local/ and remove its line below.
-# Format: "opt-name:patch-stem:ENV_VAR:description"
-local_opt_patches=()
+# Local stems are applied below. upstream/<PR> is applied via upstream_prs.
+# Format: "opt-name:source:ENV_VAR:description"
+local_opt_patches=(
+    "context-ngram:upstream/46:CITRI_CONTEXT_NGRAM:Compare estimated copy and DFlash2 speeds for repeated text (target verified, rounding may change output)"
+)
 
 patch_engine() {
     local pr
@@ -33,6 +34,7 @@ patch_engine() {
     local entry opt stem env_var desc
     for entry in "${local_opt_patches[@]}"; do
         IFS=: read -r opt stem env_var desc <<< "$entry"
+        [[ $stem == upstream/* ]] && continue
         apply_patch_file "$1" "local/$stem"
     done
 }

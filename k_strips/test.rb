@@ -13,6 +13,16 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     raise "pack wrote all zeros for type #{type}" if dst.bytes.all?(&:zero?)
   end
 
+  # IQ projections use format numbers above the K-strip range since #41.
+  graph = MuseGlimmer.allocate
+  MuseGlimmer::DENSE_TYPES.each do |type|
+    format = MuseGlimmer::TILES.fetch(type).first
+    [MuseGlimmer::DENSE_UNITS, MuseGlimmer::DENSE_PLAIN].each do |offset|
+      shader = graph.send(:projection_shader, format + offset, 0)
+      raise "wrong IQ projection: #{shader}" unless shader.start_with?('muse_dense_')
+    end
+  end
+
   # Verify DFlash2.verify_ms keeps upstream Q4 values by default and switches for k_strips.
   q4_wide = DFlash2.verify_ms(1024, true)
   q4_narrow = DFlash2.verify_ms(1024, false)

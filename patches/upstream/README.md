@@ -1,27 +1,17 @@
-# 上流 PR のバックポート
+# 上流PRのバックポート
 
-基準は [engine.lock](../../engine.lock) の上流エンジン v0.5.3（`a389dca`）です。
+[engine.lock](../../engine.lock) の基準は v0.5.8＋#47（`1948079`）。#44・#47 は上流版を使用します。
 
-| パッチ | 内容 | 取り込み元 |
+| 差分 | 取り込み元 | 有効化 |
 |---|---|---|
-| [37.patch](37.patch) | `muse_attention.comp` の 2-barrier 化＋V 共有（単トークン decode1 高速化） | [#37](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/37) (`7febf53`) |
-| [38.patch](38.patch) | Full-Attention prefill の 64-key（32-key×2 厳密 softmax）・16-head 化 | [#38](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/38) (`9be851c`) |
-| [40.patch](40.patch) | K の RMSNorm＋RoPE＋BF16/Q4 KV 書込を `op 35` に融合 | [#40](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/40) (`a866fb8`) |
+| [46.patch](46.patch) | [#46](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/46) の `9684b2a` を基準上に統合した差分。期待速度で履歴コピーを選択 | `./serve.sh --opt context-ngram`（既定無効） |
+| [51.patch](51.patch) | [#51](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/51) `0d70058`。会話長に応じたKVメモリ確保 | 常時適用 |
+| [52.patch](52.patch) | [#52](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/52) `689326c`。出力ヘッドと一時領域の共有 | 常時適用 |
+| [53.patch](53.patch) | [#53](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/53) `bb724f7`。GPU画像エンコーダーを120秒の待機後に解放 | GPU画像入力時 |
 
-[scripts/engine-patches.sh](../../scripts/engine-patches.sh) の `upstream_prs` 順に適用します。ファイル名は PR 番号に `.patch` を付けます。
+閉じられた #37・#38・#40 の差分と撤去理由は[移行一覧](../archive/v0.5.3/README.md)に記載しています。[他PRの評価](../../docs/optimization-summary.md)。
 
-以前にバックポートしていた PR #17・#20〜#23・#25・#35（および GPU ゼロ初期化で代替された #24）は上流へ取り込まれたため撤去しました。
-
-- v0.5.3 には #14 の動的3分割、#30〜#34 のカーネル変更、および #35 を受けて採用されたペナルティ付きツリー検証（`e1df316`）が含まれています。
-- [#13](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/13) は未マージでクローズされました。adaptive で適用していた64行以上のゲート並列化は通常ビルドから外し、[従来の差分](../archive/prefill-gate-beside-13.patch)を保存しました。
-
-## バックポートの運用方針
-
-上流更新時の撤去コストを抑えるため、今後のバックポートは次のルールを守ります。
-
-1. **個別トグルを外部へ広げない**: バックポート PR のために `serve.sh` の環境変数バリデーション、別パッチ、旧シェーダー退避スクリプトを追加しない。
-2. **1 PR = 1 パッチに完結させる**: 切り替えがどうしても必要な場合も、該当する `patches/upstream/<PR>.patch` 単体の中で `ENV[...]` を参照して完結させ、上流取り込み時は **「パッチファイル削除＋`scripts/engine-patches.sh` の `upstream_prs` から番号削除」** だけで撤去できるようにする。
-3. **独自パッチをバックポートに依存させない**: `patches/local/` のパッチは上流コードのみを前提とし、バックポート PR 側の変更に依存させない。
+[scripts/engine-patches.sh](../../scripts/engine-patches.sh) の `upstream_prs` で適用順を管理し、起動時のスイッチは `local_opt_patches` に登録します。上流採用時は環境変数の扱いを確認してから差分と番号を外します。スイッチの提供を終了する場合だけ登録も削除します。
 
 ## エンジン更新時
 

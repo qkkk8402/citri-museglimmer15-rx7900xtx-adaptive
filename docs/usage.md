@@ -40,22 +40,20 @@ CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 
 ### 生成設定
 
-v0.5.3 では標準の prefill スケジュール（バックポート #38 の 64-key prefill を含む）を使います。旧 #13 の64行以上のゲート並列化は通常ビルドから外しているため、`CITRI_BACKPORTS` と `CITRI_GATE_BESIDE` は設定不要です。旧 `--opt full64`（`CITRI_FULL64`）も #38 へ置き換えて廃止しました。
+上流の #44・#47 を含むスケジュールを使います。Q4_K_XL の再符号化経路では、49トークン以上の端数を64刻みで処理します。旧オプションの移行先は[退避一覧](../patches/archive/v0.5.3/README.md)を参照してください。
 
 リクエストで `reasoning_effort` と `temperature` を省略すると、上流の既定値（`xhigh` と GGUF の温度）を使います。`CITRI_MUSE_VERIFY_ROWS=0` は上流にもある行単位の検証カーネルの無効化設定で、個別に指定できます。
 
-### オプトインの独自最適化パッチ（`--opt`）
+### 履歴コピーを有効にする（`--opt context-ngram`）
 
-実験的な独自最適化パッチは出力再現性を維持するため既定でオフです。有効化する場合は `--opt` で指定します（カンマ区切り、複数指定、`all`、`none` に対応）。利用可能な名前と対応する環境変数は `./serve.sh --help` に表示されます。
+入力内のファイルを一部編集して全文を返す用途に向きます。既定は無効です。各応答でまず DFlash2 を使い、直近65,536トークンに一致する続きがあれば、確定したトークンと照合します。履歴コピーで1ミリ秒あたりに進める推定トークン数が DFlash2 以上になると、コピー候補を直接メインモデルで検証します。反復置換では遅くなる場合があり、丸め誤差によって同じシードでも出力が変わることがあります。
 
 ```bash
-./serve.sh --help
-./serve.sh --opt all
-./serve.sh --opt <name>
+./serve.sh --opt context-ngram
 ./serve.sh --opt none
 ```
 
-`--no-models-autoload` と併用した場合も、指定した設定はルーターからバックエンドへ引き継がれます。各パッチの詳細は [patches/local/README.md](../patches/local/README.md) を参照してください。
+`CITRI_CONTEXT_NGRAM=1` でも有効になります。現在は `--opt all` も履歴コピーだけを有効にします。`--no-models-autoload` と併用した場合も、指定した設定はルーターからバックエンドへ引き継がれます。パッチの詳細は [上流PR一覧](../patches/upstream/README.md) を参照してください。
 
 ## テキストリクエスト
 
@@ -71,7 +69,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 
 | フィールド | 内容 |
 |---|---|
-| `engine` | バージョン付きのエンジン名（例 `citri/0.5.3`） |
+| `engine` | バージョン付きのエンジン名（例 `citri/0.5.8`） |
 | `engine_version` | ビルド済みの上流エンジンのバージョン番号 |
 | `engine_revision` | ビルド済みの上流エンジンのコミット |
 | `adaptive_revision` | サーバーが参照するadaptiveのGitコミット。Gitで取得できるときのみ表示し、追跡済みファイルに変更がある場合は `-dirty` を付ける |
@@ -84,7 +82,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 ```json
 {
   "engine_options": {
-    "opt_in": {},
+    "opt_in": {"context-ngram": false},
     "cvec": false,
     "verification_mode": "adaptive",
     "verify_rows": true,
@@ -93,7 +91,7 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 }
 ```
 
-- `opt_in` には、`./serve.sh --help` に載る独自パッチを `--opt` と同じ名前で表示します。CLIと環境変数の優先順位を反映した値で、未指定のパッチは `false` です。現行構成では既定オフのオプトインパッチを登録していないため `{}` になります。
+- `opt_in` には、`./serve.sh --help` に載る独自パッチを `--opt` と同じ名前で表示します。CLIと環境変数の優先順位を反映した値で、未指定のパッチは `false` です。
 - `verification_mode` は8行に制限する設定で `fixed8`、通常は `adaptive` です。`verify_rows` は行単位の検証カーネルの設定です。
 - `gpu_wait` は上流の待機方針を使う `auto` と、ブロッキング待機に切り替える `blocking` のどちらかです。
 - 制御ベクトルを読み込んだときは `cvec` が `true` になります。単独起動時の `GET /props` には、追加で `cvec` オブジェクトに方式、強度、適用レイヤーの一覧が入ります。
@@ -135,14 +133,14 @@ OpenAI 互換の `/v1/chat/completions` で、ユーザーメッセージの `co
 | 設定 | 動作 |
 |---|---|
 | `VISION=auto`（既定） | Q8_0、Q4_K_M、BF16 の順に探す。3 GiB を超えるファイルは CPU、それ以外は GPU。ファイルがなければテキストのみ |
-| `VISION=gpu` | 画像の初回処理時に GPU エンコーダーを開き、処理後に閉じる |
+| `VISION=gpu` | 初回の画像処理で GPU エンコーダーを開き、120秒間画像処理がないと解放。次の画像で再ロード |
 | `VISION=cpu` | 画像エンコーダーのみ CPU を使用。テキスト生成は GPU |
 | `VISION=off` | 画像入力を無効にする |
 | `MMPROJ=/path/to/mmproj.gguf` | 自動検索の代わりにファイルを明示する |
 
 `./serve.sh --vision cpu --mmproj /path/to/mmproj.gguf` のように CLI からも指定できます。サーバーのポートを変更した場合は `tools/image_request.py` の `--port` にも指定します。
 
-GPU メモリが不足する場合は `./serve.sh --vision cpu` または `VISION=cpu ./serve.sh` を使用してください。[画像処理の実装と検証](implementation.md#画像処理と-vram)
+自動選択でGPUを使う場合も同じ待機時間です。テキスト処理でメモリが必要な場合は早く解放されることがあります。GPU メモリが不足する場合は `./serve.sh --vision cpu` または `VISION=cpu ./serve.sh` を使用してください。[画像処理の実装と検証](implementation.md#画像処理と-vram)
 
 ## Muse Glimmer 1.5 の制御ベクトル
 

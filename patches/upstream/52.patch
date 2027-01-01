@@ -1,0 +1,245 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+index c7c3286..66929a7 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+@@ -303,6 +303,20 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     def bits(x) = [x].pack('e').unpack1('L<')
+ 
++    # Sparse binding maps whole pages: 64 KiB in RADV since Mesa 26.2, 4 KiB
++    # before.
++    PAGE_WORDS = 64 * 1024 / 4
++
++    def align_to_page = @words = (@words + PAGE_WORDS-1) / PAGE_WORDS * PAGE_WORDS
++
++    # Runs the block with what it reserves in whole pages of its own. Returns
++    # its result and the pages, as words first...last.
++    def in_pages
++      first = align_to_page
++      result = yield
++      [result, [first, align_to_page]]
++    end
++
+     def reserve(words)
+       offset = @words
+       @words += words
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/graph_prefill.rb b/lib/citri/engine/museglimmer15/rx7900xtx/graph_prefill.rb
+index a304734..3ea77ae 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph_prefill.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph_prefill.rb
+@@ -301,7 +301,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       pinned_temporaries.uniq.each do |addr|
+         locations[addr] = reserve(@temporary.fetch(addr)) if @temporary.key?(addr)
+       end
+-      base = @words
++      base = align_to_page
+       movable = spans.reject { |addr,_| locations.key?(addr) }
+       pinned = locations.dup
+       placements,stop = pack_temporaries(movable,base,others.map(&:last))
+@@ -327,6 +327,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         end
+         small, @words = pack_temporaries(movable, stop, others.map(&:last), sizes)
+         decode = resolver.call(pinned.merge(small))
++      else
++        @workspace_span = [base, align_to_page]
+       end
+       @resolve = decode
+       @position,@input,@output = [@position,@input,@output].map(&resolve)
+@@ -342,5 +344,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     # With split temporaries: the words of the batch-wide placement, which
+     # only the prefill schedule reads.
+     public attr_reader :prefill_temporaries
++
++    # Without them: the words, in whole pages, of the temporaries that nothing
++    # reads after this graph's part of a run (see SharedRanges).
++    public attr_reader :workspace_span
+   end
+ end
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+index a8dd62d..96d8279 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -147,8 +147,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       return super unless name == 'output.weight' && @layer.nil?
+       @head ||= begin
+         t = @target_head = @target.tensors.fetch(name)
+-        @words = (@words + 15) & ~15
+-        [reserve((weight_row_bytes(t, false)*@vocab+3)/4), t, false]
++        offset, @head_span = in_pages { reserve((weight_row_bytes(t, false)*@vocab+3)/4) }
++        [offset, t, false]
+       end
+     end
+ 
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index ad03d1a..6c88263 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -254,11 +254,16 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       super(x, first, residual: residual, extra: [0, 0, 1, dense_scratch(rows, slices), slices])
+     end
+ 
+-    # The kernels read strips in vectors of four words.
++    # The kernels read strips in vectors of four words. The output head has
++    # pages of its own (head_span), which the drafter's arena can share.
+     def weight(name)
+-      @words = (@words + 15) & ~15 unless @owner || @weights.key?(@layer ? "blk.#{@layer}.#{name}" : name)
+-      super
++      return super if @owner || @weights.key?(@layer ? "blk.#{@layer}.#{name}" : name)
++      @words = (@words + 15) & ~15
++      return super unless name == 'output.weight'
++      found, @head_span = in_pages { super }
++      found
+     end
++    public attr_reader :head_span
+     WAVE32 = (%w[tile_matvec qwen4_backbone_wmma muse_matrix_int8 muse_matrix_swiglu muse_matrix_f16 muse_matrix_f16_swiglu muse_verify_int8 muse_verify_swiglu muse_verify_f16 muse_prompt_attention muse_prompt_attention4 muse_prompt_attention_full muse_prompt_attention_full_short] + [1, 2, 4, 8].flat_map { |t| %w[muse_verify_rows muse_verify_rows_swiglu muse_rows muse_rows_swiglu].map { |name| "#{name}#{t}" } }).freeze
+     def variant_loader(shader) = WAVE32.include?(shader) ? :add_wave32_variant : shader.start_with?('muse_dense_') ? :add_wave64_variant : super
+     # The kernel of matrix prompt attention, and the query heads for which its
+@@ -831,19 +836,14 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     # What belongs to a session (the K/V and the rings) lies together, in whole
+     # pages, so that it can be bound to other memory (SessionSlots): the words
+-    # first...last. Its parts are 16-byte aligned. The page is that of sparse
+-    # binding: 64 KiB in RADV since Mesa 26.2, 4 KiB before.
++    # first...last. Its parts are 16-byte aligned.
+     attr_reader :session_span
+     public :session_span
+-    PAGE_WORDS = 64 * 1024 / 4
+ 
+     def reserve_session(words)
+       @session_span ||= begin
+-        @words = (@words + PAGE_WORDS-1) / PAGE_WORDS * PAGE_WORDS
+-        first = reserve(session_parts.sum { |part| (part + 3) & ~3 })
+-        @words = (@words + PAGE_WORDS-1) / PAGE_WORDS * PAGE_WORDS
+-        @session_next = first
+-        [first, @words]
++        @session_next, span = in_pages { reserve(session_parts.sum { |part| (part + 3) & ~3 }) }
++        span
+       end
+       offset = @session_next
+       @session_next += (words + 3) & ~3
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+index c9eb32a..51d62df 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+@@ -21,9 +21,16 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       # memory of one session is in it.
+       def bytes
+         total = body.sum(&:arena_bytes) + head.arena_bytes
+-        return total + (drafter ? drafter.arena_bytes : 0) unless share
++        return total + (drafter ? drafter.arena_bytes : 0) - shared_ranges.sum(&:saved_bytes) unless share
+         total + SharedRegion.extra_bytes(body, drafter) + drafter.ring_bytes
+       end
++
++      # What the arenas have in common, without a shared region.
++      def shared_ranges
++        return [] if share
++        heads = [head, drafter].compact
++        [body, heads].zip([:workspace_span, :head_span]).map { |graphs, span| SharedRanges.new(graphs.to_h { |g| [g, g.public_send(span)] }) }
++      end
+     end
+ 
+     def self.build(model, draft_model, capacity, share: false)
+@@ -170,16 +177,17 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       @region = if @share_drafter
+                   SharedRegion.new(graphs, build.drafter)
+                 elsif build.drafter && @images
+-                  SharedRegion.new([], build.drafter, slots: true)
++                  SharedRegion.new([], build.drafter, elsewhere: [build.drafter.session_span, build.drafter.head_span])
+                 end
++      common = build.shared_ranges
+       taps = @draft_model ? @draft_model.metadata.fetch('dflash.target_layers') : []
+       MuseVerifier.open(@model, @capacity, taps: taps, batch: MuseGlimmer::RING_SLACK,
+-                        gpu_index: @gpu_index, graphics_queue: @graphics_queue, lifetime: @lifetime, graphs: graphs, region: (@region if @share_drafter),
++                        gpu_index: @gpu_index, graphics_queue: @graphics_queue, lifetime: @lifetime, graphs: graphs, region: [(@region if @share_drafter), *common],
+                         ring: (window if @share_drafter), slots: @slots) do |target|
+         @target = target
+         target.set_images(@images, @image_token) if @images
+         if @draft_model
+-          MuseDraft.open(@draft_model, @model, @capacity, target, lifetime: @lifetime, graph: build.drafter, region: @region, slots: @slots) do |d|
++          MuseDraft.open(@draft_model, @model, @capacity, target, lifetime: @lifetime, graph: build.drafter, region: [@region, *common], slots: @slots) do |d|
+             @drafter = @region ? ResidentDrafter.new(d, rings_stay: !!@slots) : d
+           end
+         end
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb b/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb
+index f82af7d..4c41824 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb
+@@ -33,14 +33,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       end
+     end
+ 
+-    # slots: whether the sessions' memory is in SessionSlots, not here.
+-    def initialize(verifiers, drafter, slots: false)
++    # elsewhere: the words first...last of the drafter's arena that are not here
++    # but in SessionSlots or SharedRanges.
++    def initialize(verifiers, drafter, elsewhere: [])
+       @verifiers, @drafter = verifiers, drafter
+-      @drafter_ranges = [[0, drafter.arena_bytes]]
+-      if slots
+-        first, last = drafter.session_span.map { |word| word*4 }
+-        @drafter_ranges = [[0, first], [last, drafter.arena_bytes-last]].reject { |_, length| length.zero? }
+-      end
++      cuts = [0, *elsewhere.sort.flatten.map { |word| word*4 }, drafter.arena_bytes]
++      @drafter_ranges = cuts.each_slice(2).filter_map { |start, stop| [start, stop-start] if stop > start }
+       verifiers.each(&:check_prefill_ranges)
+     end
+ 
+@@ -86,6 +84,35 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     end
+   end
+ 
++  # Memory that several arenas have in common: what is the same in all of them
++  # (the output head, which the target and the drafter both read), or what they
++  # need in turn (the temporaries of the layer groups, which run one after
++  # another; a group's inputs and what is read after it lie outside).
++  class SharedRanges
++    # spans: by graph, words first...last of its arena, in whole pages.
++    def initialize(spans)
++      @spans = spans.compare_by_identity
++      sizes = spans.values.map { |first, last| (last-first)*4 }
++      @bytes = sizes.max
++      @saved_bytes = sizes.sum - @bytes
++    end
++
++    attr_reader :saved_bytes
++
++    def place(graph, ctx, lifetime)
++      first, last = @spans[graph]
++      return unless first
++      raise ArgumentError, 'shared ranges need a lifetime' unless lifetime
++      unless @region
++        region = @region = Compute.create_region(ctx, @bytes)
++        lifetime.defer { Compute.free_region(region) }
++      end
++      Compute.check(Compute.place_in_region(ctx, @region, 0, [first*4, (last-first)*4].pack('Q*')))
++    end
++
++    def keep(graph, ctx); end
++  end
++
+   # The memory of the sessions that the GPU holds: for each slot, an allocation
+   # with the sessions' part (MuseGlimmer#session_span) of every graph's arena.
+   # There is one slot at first; add makes more once the graphs are open. One
+diff --git a/test/shared_ranges_test.rb b/test/shared_ranges_test.rb
+new file mode 100644
+index 0000000..a8aa623
+--- /dev/null
++++ b/test/shared_ranges_test.rb
+@@ -0,0 +1,17 @@
++require 'minitest/autorun'
++require 'citri/engine/museglimmer15/rx7900xtx/shared_region'
++
++class SharedRangesTest < Minitest::Test
++  M = Citri::Engine::MuseGlimmer15::RX7900XTX
++
++  def test_saved_bytes_is_the_sum_minus_the_largest
++    a, b, c = Object.new, Object.new, Object.new
++    ranges = M::SharedRanges.new({ a => [0, 64], b => [0, 64], c => [0, 32] })
++    assert_equal (64 + 64 + 32 - 64) * 4, ranges.saved_bytes
++  end
++
++  def test_one_arena_saves_nothing
++    ranges = M::SharedRanges.new({ Object.new => [10, 42] })
++    assert_equal 0, ranges.saved_bytes
++  end
++end

@@ -1,0 +1,655 @@
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/compute.c b/ext/citri/engine/museglimmer15/rx7900xtx/compute.c
+index c6aad06..b2c738a 100644
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/compute.c
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/compute.c
+@@ -212,10 +212,12 @@ static CitriRegion *region_of(VALUE value) {
+     return r->region;
+ }
+ 
+-static VALUE r_create_region(VALUE self, VALUE ctx, VALUE bytes) {
++static VALUE r_create_region(int argc, VALUE *argv, VALUE self) {
++    VALUE ctx, bytes, backed;
++    if (rb_scan_args(argc, argv, "21", &ctx, &bytes, &backed) < 3) backed = Qtrue;
+     Region *r;
+     VALUE result = TypedData_Make_Struct(region_class, Region, &region_type, r);
+-    int status = citri_region_create(gpu(ctx), NUM2ULL(bytes), &r->region);
++    int status = citri_region_create(gpu(ctx), NUM2ULL(bytes), RTEST(backed), &r->region);
+     if (status) rb_raise(rb_eRuntimeError, "Vulkan returned %d", status);
+     return result;
+ }
+@@ -249,6 +251,24 @@ static VALUE r_select_region(VALUE self, VALUE region, VALUE index) {
+     return INT2NUM(citri_region_select(region_of(region), NUM2UINT(index)));
+ }
+ 
++// bind_ranges([[ctx, region or nil, offset, start, length], ...]), a context's together
++static VALUE r_bind_ranges(VALUE self, VALUE list) {
++    Check_Type(list, T_ARRAY);
++    long n = RARRAY_LEN(list);
++    VALUE buffer;
++    CitriBinding *b = ALLOCV_N(CitriBinding, buffer, n);
++    for (long k = 0; k < n; ++k) {
++        VALUE entry = rb_ary_entry(list, k);
++        Check_Type(entry, T_ARRAY);
++        VALUE region = rb_ary_entry(entry, 1);
++        b[k] = (CitriBinding){gpu(rb_ary_entry(entry, 0)), NIL_P(region) ? NULL : region_of(region), NUM2ULL(rb_ary_entry(entry, 2)),
++                              NUM2ULL(rb_ary_entry(entry, 3)), NUM2ULL(rb_ary_entry(entry, 4))};
++    }
++    int status = citri_bind_ranges(b, (uint32_t)n);
++    ALLOCV_END(buffer);
++    return INT2NUM(status);
++}
++
+ static VALUE r_acquire_region(VALUE self, VALUE region) {
+     return INT2NUM(citri_region_acquire(region_of(region)));
+ }
+@@ -495,7 +515,8 @@ void citri_init_compute(VALUE citri) {
+     rb_define_singleton_method(mod, "upload", r_upload, 1);
+     region_class = rb_define_class_under(mod, "Region", rb_cObject);
+     rb_undef_alloc_func(region_class);
+-    rb_define_singleton_method(mod, "create_region", r_create_region, 2);
++    rb_define_singleton_method(mod, "create_region", r_create_region, -1);
++    rb_define_singleton_method(mod, "bind_ranges", r_bind_ranges, 1);
+     rb_define_singleton_method(mod, "free_region", r_free_region, 1);
+     rb_define_singleton_method(mod, "region_alignment", r_region_alignment, 1);
+     rb_define_singleton_method(mod, "vram_available", r_vram_available, 1);
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+index c7c3286..2d116b8 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/graph.rb
+@@ -87,6 +87,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       @kv_layout.sum { |_,stride,ratio| (tokens/ratio)*stride*4 }
+     end
+ 
++    # Where the K/V of positions from...to lies: bytes first...last of each cache.
++    def kv_ranges(from, to) = @kv_layout.map { |offset, stride, ratio| [from, to].map { |n| (offset + n/ratio*stride)*4 } }
++
+     # The K/V of positions from...tokens. RAM keeps one string per range. A
+     # file packs the ranges consecutively.
+     def transfer_kv(ctx, tokens, kv, stored_tokens, pos, from = 0)
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+index c9eb32a..7e8eb0a 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+@@ -103,8 +103,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     def resident_sessions = @slots&.count || 1
+ 
+-    # The bytes of each session in GPU memory.
+-    def session_bytes = @slots&.bytes
++    # The bytes of each session in GPU memory, with all of its K/V.
++    def session_bytes = @slots&.full_bytes
+ 
+     # Without images (when the image encoder cannot fit).
+     def disable_images
+@@ -166,7 +166,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       # With images encoded on the GPU, the drafter stays in a region of its
+       # own when it does not share one, so that the encoder can take its
+       # memory (make_room).
+-      @slots = SessionSlots.new(build.body + [build.drafter].compact) unless @share_drafter
++      @slots = SessionSlots.new(build.body + [build.drafter].compact, @capacity) unless @share_drafter
+       @region = if @share_drafter
+                   SharedRegion.new(graphs, build.drafter)
+                 elsif build.drafter && @images
+@@ -199,17 +199,21 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     end
+ 
+     # The sessions after the first. The number stays the same if the graphs are
+-    # opened again.
++    # opened again. Another session costs its fixed part now, but the card
++    # must hold all of them with their whole K/V: the count is chosen as if
++    # each took a whole one.
+     def add_sessions
++      encoder = @images ? @images.gpu_bytes : 0
++      room = -> { Compute.vram_available(@gpu_index) - @slots.count * (@slots.full_bytes - @slots.bytes) }
+       if @gpu_sessions
+         while @slots.count < @gpu_sessions
+-          next if @slots.add
++          next if room.call >= @slots.full_bytes + encoder && @slots.add
+           raise ArgumentError, "GPU memory is full: with a context of #{@capacity} tokens, #{@slots.count} of the #{@gpu_sessions} " \
+-                               "--gpu-sessions fit, at #{@slots.bytes / 2**20} MiB each"
++                               "--gpu-sessions fit, at #{@slots.full_bytes / 2**20} MiB each"
+         end
+       else
+-        needed = @slots.bytes + MARGIN + (@images ? @images.gpu_bytes : 0)
+-        nil while Compute.vram_available(@gpu_index) >= needed && @slots.add
++        needed = @slots.full_bytes + MARGIN + encoder
++        nil while room.call >= needed && @slots.add
+         @gpu_sessions = @slots.count
+       end
+     end
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+index db03452..1c9d46f 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier.rb
+@@ -323,6 +323,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+     def transfer_kv(tokens, kv, stored_tokens = nil, from: 0, slot: nil)
+       use(slot)
++      @slots&.reserve(tokens) if stored_tokens
+       pos = 0
+       @active.each { |g, ctx, _| pos = g.transfer_kv(ctx, tokens, kv, stored_tokens, pos, from) }
+     end
+@@ -346,6 +347,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     def rewind(position, snapshot, slot: nil)
+       use(slot)
+       raise ArgumentError, "missing checkpoint at #{position}" if position.positive? && !snapshot
++      @slots&.trim(position)
+       if snapshot
+         reader = snapshot.first.each
+         @active[0...-1].each do |g, _, arena|
+@@ -519,6 +521,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     end
+ 
+     def forward(ids, mode, head, pad: ids.size, parents: nil)
++      @slots&.reserve(@position+ids.size)
+       graph, _, arena = @active.first
+       images = ids if ids.any?(&:negative?)
+       ids = plain(ids) if images
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb b/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb
+index f82af7d..9e0b70d 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/shared_region.rb
+@@ -92,7 +92,16 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   # slot is in use, which means that the arenas are bound to its memory: what
+   # the command buffers address stays the same. The target and the drafter keep
+   # the rest of a session, in Ruby; they are the members.
++  #
++  # The K/V for the whole context is most of a slot (0.9 GiB of 1.0 with 262,144
++  # tokens), and few sessions need it, so past the first CHUNK positions a slot
++  # gets memory as its session grows (reserve) and gives it up when it holds a
++  # shorter one (trim). Startup still checks that all of it would fit.
+   class SessionSlots
++    # Positions; a cache's chunk is whole pages (MuseGlimmer::PAGE_WORDS).
++    CHUNK = 16_384
++
++    # The bytes of a slot with all of its memory.
+     def self.bytes(graphs) = graphs.sum { |g| spans(g).last }
+ 
+     def self.spans(graph)
+@@ -100,25 +109,55 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       [first*4, (last-first)*4]
+     end
+ 
+-    # The slots, the one in use and the bytes of each.
+-    attr_reader :count, :current, :bytes
++    # A graph's ranges (start and length) of chunk n, from 1. A page that two
++    # chunks share belongs to the earlier one, and one that a cache shares with
++    # what follows it, to chunk 0, the slot's fixed part.
++    def self.chunk(graph, n, capacity)
++      return [] if n*CHUNK >= capacity
++      page = MuseGlimmer::PAGE_WORDS*4
++      last = (n+1)*CHUNK >= capacity
++      graph.kv_ranges(n*CHUNK, [(n+1)*CHUNK, capacity].min).filter_map do |start, stop|
++        start = (start+page-1)/page*page
++        stop = last ? stop/page*page : (stop+page-1)/page*page
++        [start, stop-start] if stop > start
++      end
++    end
++
++    # The slots, the one in use, the bytes of a slot's fixed part and of all of
++    # it, and its chunks (by slot, as regions).
++    attr_reader :count, :current, :bytes, :full_bytes
+ 
+-    def initialize(graphs)
++    def initialize(graphs, capacity)
+       @graphs, @count, @current = graphs, 1, 0
+-      @bytes = self.class.bytes(graphs)
++      @chunks = (1...(capacity+CHUNK-1)/CHUNK).map { |n| graphs.map { |g| self.class.chunk(g, n, capacity) } }
++      @fixed = graphs.each_with_index.map do |g, i|
++        start, length = self.class.spans(g)
++        cuts = [start, *@chunks.flat_map { |ranges| ranges[i] }.sort.flat_map { |at, n| [at, at+n] }, start+length]
++        cuts.each_slice(2).filter_map { |from, to| [from, to-from] if to > from }
++      end
++      @bytes = @fixed.flatten(1).sum(&:last)
++      @full_bytes = self.class.bytes(graphs)
++      @contexts = []
++      @held = [[]]
+       @members = []
+     end
+ 
+     def place(graph, ctx, lifetime)
+       raise ArgumentError, 'session slots need a lifetime' unless lifetime
+-      start, length = self.class.spans(graph)
+-      return if length.zero?
++      i = @graphs.index { |g| g.equal?(graph) }
++      return if i.nil? || @fixed[i].empty?
+       unless @region
+         region = @region = Compute.create_region(ctx, @bytes)
+-        lifetime.defer { Compute.free_region(region) }
++        grown = @grown = Compute.create_region(ctx, @full_bytes, false)
++        lifetime.defer do
++          [region, grown, *@held.flatten].each { |r| Compute.free_region(r) }
++          @held.each(&:clear)
++        end
+       end
+-      before = @graphs.take_while { |g| !g.equal?(graph) }
+-      Compute.check(Compute.place_in_region(ctx, @region, self.class.bytes(before), [start, length].pack('Q*')))
++      @contexts[i] = ctx
++      Compute.check(Compute.place_in_region(ctx, @region, @fixed.first(i).flatten(1).sum(&:last), @fixed[i].flatten.pack('Q*')))
++      ranges = @chunks.flat_map { |chunk| chunk[i] }
++      Compute.check(Compute.place_in_region(ctx, @grown, 0, ranges.flatten.pack('Q*'))) unless ranges.empty?
+     end
+ 
+     def keep(graph, ctx); end
+@@ -129,6 +168,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+     def add
+       return false unless Compute.add_region_memory(@region).zero?
+       @count += 1
++      @held << []
+       true
+     end
+ 
+@@ -137,9 +177,68 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       raise RangeError, "there is no session slot #{slot}" unless slot.between?(0, @count-1)
+       @members.each { |member| member.leave_slot(@current) }
+       Compute.check(Compute.select_region(@region, slot))
++      bind(0...[@held[@current].size, @held[slot].size].max, slot)
+       @members.each { |member| member.enter_slot(slot) }
+       @current = slot
+     end
++
++    # Memory for positions 0...positions of the slot in use.
++    def reserve(positions)
++      held = @held[@current]
++      wanted = [(positions+CHUNK-1)/CHUNK - 1, @chunks.size].min
++      return if held.size >= wanted
++      first = held.size
++      created = []
++      begin
++        created << Compute.create_region(@contexts.compact.first, @chunks[first+created.size].flatten(1).sum(&:last)) while first+created.size < wanted
++      rescue RuntimeError => e
++        created.each { |region| Compute.free_region(region) }
++        raise ArgumentError, "GPU memory is full: no memory for the K/V past #{(first+created.size)*CHUNK} tokens (#{e.message})"
++      end
++      begin
++        bind(first...wanted, @current, held + created)
++      rescue => e
++        begin
++          bind(first...wanted, @current) # back to no memory what may have entered
++          created.each { |region| Compute.free_region(region) }
++        rescue
++          # They may still be bound: their memory is not freed.
++        end
++        raise e
++      end
++      held.concat(created)
++    end
++
++    # Gives up what the slot in use holds past those positions and the chunk
++    # after them.
++    def trim(positions)
++      held = @held[@current]
++      kept = (positions+CHUNK-1)/CHUNK
++      return if held.size <= kept
++      freed = held.slice!(kept..)
++      begin
++        bind(kept...kept+freed.size, @current)
++      rescue
++        held.concat(freed)
++        raise
++      end
++      freed.each { |region| Compute.free_region(region) }
++    end
++
++    private
++
++    # Binds chunks (of @chunks) to what regions holds for them, if anything,
++    # in ascending order per context.
++    def bind(chunks, slot, regions = @held[slot])
++      bindings = @contexts.each_with_index.flat_map do |ctx, i|
++        next [] unless ctx
++        chunks.flat_map do |n|
++          at = @chunks[n].first(i).flatten(1).sum(&:last)
++          @chunks[n][i].map { |start, length| [ctx, regions[n], at, start, length].tap { at += length } }
++        end.sort_by { |b| b[3] }
++      end
++      Compute.check(Compute.bind_ranges(bindings))
++    end
+   end
+ 
+   # amdgpu's count of the VRAM in use on the GPU at a PCI address, which
+diff --git a/src/compute.c b/src/compute.c
+index a6dd285..46602b3 100644
+--- a/src/compute.c
++++ b/src/compute.c
+@@ -643,8 +643,9 @@ static VkResult allocate_region(Compute *c, CitriRegion *r, VkDeviceMemory *memo
+ 
+ /* A region for arenas of c's device, checked against the VRAM budget. Its
+  * memory type suits plain and sparse arenas; alignment() gives the page that
+- * placements must respect. */
+-int citri_region_create(Compute *c, uint64_t bytes, CitriRegion **out) {
++ * placements must respect. One that is not backed has no memory, for ranges
++ * that citri_bind_ranges gives theirs later. */
++int citri_region_create(Compute *c, uint64_t bytes, int backed, CitriRegion **out) {
+     VkResult rc;
+     *out = NULL;
+     if (!c->sparse) return VK_ERROR_FEATURE_NOT_PRESENT;
+@@ -672,7 +673,7 @@ int citri_region_create(Compute *c, uint64_t bytes, CitriRegion **out) {
+     r->type = i;
+     r->count = 1;
+     r->memories = calloc(1, sizeof(*r->memories));
+-    rc = r->memories ? allocate_region(c, r, r->memories) : VK_ERROR_OUT_OF_HOST_MEMORY;
++    rc = r->memories ? (backed ? allocate_region(c, r, r->memories) : VK_SUCCESS) : VK_ERROR_OUT_OF_HOST_MEMORY;
+     if (rc != VK_SUCCESS) { free(r->memories); free(r); return rc; }
+     *out = r;
+     return VK_SUCCESS;
+@@ -680,7 +681,8 @@ int citri_region_create(Compute *c, uint64_t bytes, CitriRegion **out) {
+ 
+ void citri_region_free(CitriRegion *r) {
+     if (!r) return;
+-    for (uint32_t i = 0; i < r->count; ++i) vkFreeMemory(r->device, r->memories[i], NULL);
++    for (uint32_t i = 0; i < r->count; ++i)
++        if (r->memories[i]) vkFreeMemory(r->device, r->memories[i], NULL);
+     free(r->memories);
+     free(r->users);
+     free(r);
+@@ -760,6 +762,38 @@ int citri_region_select(CitriRegion *r, uint32_t index) {
+     return rc;
+ }
+ 
++/* Binds ranges of arenas of one device, once its queue is idle. What runs reads
++ * zeros from a range without memory, and writes to it are lost. */
++int citri_bind_ranges(const CitriBinding *b, uint32_t count) {
++    if (!count) return VK_SUCCESS;
++    VkSparseMemoryBind *binds = calloc(count, sizeof(*binds));
++    VkSparseBufferMemoryBindInfo *infos = calloc(count, sizeof(*infos));
++    VkResult rc = VK_ERROR_OUT_OF_HOST_MEMORY;
++    if (!binds || !infos) goto done;
++    rc = VK_ERROR_INITIALIZATION_FAILED;
++    uint32_t n = 0;
++    for (uint32_t k = 0; k < count; ++k) {
++        VkDeviceMemory memory = VK_NULL_HANDLE;
++        if (b[k].region) {
++            memory = b[k].region->memories[b[k].region->current];
++            if (!memory || b[k].offset + b[k].length > b[k].region->bytes) goto done;
++        }
++        if (b[k].c->device != b[0].c->device || !b[k].c->placement_count || !b[k].c->local_buffer ||
++            b[k].start + b[k].length > b[k].c->bytes) goto done;
++        binds[k] = (VkSparseMemoryBind){.resourceOffset = b[k].start, .size = b[k].length,
++            .memory = memory, .memoryOffset = b[k].region ? b[k].offset : 0};
++        // A buffer has one entry, so its ranges come together.
++        if (!k || b[k].c != b[k-1].c) infos[n++] = (VkSparseBufferMemoryBindInfo){.buffer = b[k].c->local_buffer, .pBinds = binds + k};
++        ++infos[n-1].bindCount;
++    }
++    rc = vkQueueWaitIdle(b[0].c->queue);
++    if (rc == VK_SUCCESS) rc = bind_sparse(b[0].c->device, b[0].c->queue, n, infos);
++done:
++    free(binds);
++    free(infos);
++    return rc;
++}
++
+ // The sparse page: arena splits and region offsets are multiples of it.
+ uint64_t citri_region_alignment(Compute *c) {
+     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 1 << 20,
+diff --git a/src/compute.h b/src/compute.h
+index b7ece55..d950cdd 100644
+--- a/src/compute.h
++++ b/src/compute.h
+@@ -4,12 +4,16 @@
+ typedef struct Compute Compute;
+ typedef struct CitriRegion CitriRegion;
+ int citri_vram_available(int gpu_index, uint64_t *bytes, char error[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128]);
+-int citri_region_create(Compute *c, uint64_t bytes, CitriRegion **out);
++int citri_region_create(Compute *c, uint64_t bytes, int backed, CitriRegion **out);
+ void citri_region_free(CitriRegion *r);
+ int citri_region_release(CitriRegion *r);
+ int citri_region_acquire(CitriRegion *r);
+ int citri_region_add(CitriRegion *r);
+ int citri_region_select(CitriRegion *r, uint32_t index);
++
++/* A range of c's arena, and where in region its memory is (NULL: none). */
++typedef struct { Compute *c; CitriRegion *region; uint64_t offset, start, length; } CitriBinding;
++int citri_bind_ranges(const CitriBinding *bindings, uint32_t count);
+ int citri_pci_address(int gpu_index, char out[16], char error[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128]);
+ uint64_t citri_region_alignment(Compute *c);
+ int citri_place_in_region(Compute *c, CitriRegion *r, uint64_t offset, const uint64_t *ranges, uint32_t count);
+diff --git a/test/session_slots_test.rb b/test/session_slots_test.rb
+new file mode 100644
+index 0000000..9bfbd47
+--- /dev/null
++++ b/test/session_slots_test.rb
+@@ -0,0 +1,243 @@
++require 'minitest/autorun'
++require 'citri/engine/museglimmer15/rx7900xtx/muse_verifier'
++require 'citri/engine/museglimmer15/rx7900xtx/shared_region'
++
++class SessionSlotsTest < Minitest::Test
++  M = Citri::Engine::MuseGlimmer15::RX7900XTX
++  PAGE = 64 * 1024
++  CAPACITY = 100_000
++
++  # Two caches of stride words per position between other session memory, none
++  # of them aligned to pages.
++  Toy = Struct.new(:first, :stride) do
++    def caches = [first+100, first+100+CAPACITY*stride+7000]
++    def kv_ranges(from, to) = caches.map { |at| [(at+from*stride)*4, (at+to*stride)*4] }
++
++    def session_span
++      last = caches.last+CAPACITY*stride+300
++      [first, (last+PAGE/4-1)/(PAGE/4)*(PAGE/4)]
++    end
++  end
++
++  def setup
++    @graphs = [Toy.new(PAGE/4*3, 40), Toy.new(PAGE/4*9, 35)]
++    @slots = M::SessionSlots.new(@graphs, CAPACITY)
++    @fixed, @chunks = %i[@fixed @chunks].map { |name| @slots.instance_variable_get(name) }
++  end
++
++  def test_chunks_and_the_fixed_part_cover_the_span_once
++    @graphs.each_with_index do |g, i|
++      start, length = M::SessionSlots.spans(g)
++      at = start
++      (@fixed[i] + @chunks.flat_map { |ranges| ranges[i] }).sort.each do |from, bytes|
++        assert_equal at, from
++        assert_equal [0, 0], [from % PAGE, bytes % PAGE]
++        at += bytes
++      end
++      assert_equal start+length, at
++    end
++    assert_operator @slots.bytes, :<, @slots.full_bytes
++    assert_equal M::SessionSlots.bytes(@graphs), @slots.full_bytes
++  end
++
++  def test_positions_have_memory_once_reserved
++    chunk = M::SessionSlots::CHUNK
++    [1, chunk, chunk+1, 50_000, CAPACITY].each do |positions|
++      held = [(positions+chunk-1)/chunk - 1, @chunks.size].min
++      @graphs.each_with_index do |g, i|
++        ranges = (@fixed[i] + @chunks.first(held).flat_map { |c| c[i] }).sort
++        g.kv_ranges(0, positions).each do |from, to|
++          ranges.each { |at, bytes| from = [from, at+bytes].max if at <= from }
++          assert_operator from, :>=, to
++        end
++      end
++    end
++  end
++
++  # Slots get memory as they grow, keep their own when they take turns, and
++  # give up what a shorter session leaves.
++  def test_slots_grow_and_shrink
++    calls = []
++    made = 0
++    compute = M::Compute
++    stubs = { create_region: ->(_ctx, bytes, _backed = true) { "region #{made += 1} of #{bytes}" },
++              add_region_memory: ->(region) { calls << [:add, region] and 0 },
++              free_region: ->(r) { calls << [:free, r] }, place_in_region: ->(*) { 0 },
++              select_region: ->(*) { 0 }, bind_ranges: ->(list) { calls << [:bind, list] and 0 } }
++    originals = stubs.keys.to_h { |name| [name, compute.method(name)] }
++    stubs.each { |name, body| compute.define_singleton_method(name, &body) }
++    lifetime = Object.new
++    def lifetime.defer = nil
++    @graphs.each_with_index { |g, i| @slots.place(g, "ctx #{i}", lifetime) }
++    assert @slots.add
++    assert_equal [1, true], [calls.count { |c| c[0] == :add }, @slots.count == 2]
++    held = @slots.instance_variable_get(:@held)
++    assert_equal [[], []], held
++    calls.clear
++    @slots.reserve(10)
++    assert_empty calls
++    @slots.reserve(40_000)
++    assert_equal [2, 0], held.map(&:size)
++    first = held[0].dup
++    @slots.use(1)
++    assert(calls.last.last.all? { |_, region, *| region.nil? })
++    @slots.reserve(20_000)
++    @slots.use(0)
++    assert_equal [2, 1], held.map(&:size)
++    assert_equal first, calls.last.last.map { |b| b[1] }.uniq
++    @slots.trim(30_000)
++    assert_equal [2, 1], held.map(&:size)
++    freed = []
++    compute.define_singleton_method(:free_region) { |r| freed << r and nil }
++    @slots.trim(0)
++    assert_equal [0, 1], held.map(&:size)
++    assert_equal first, freed
++  ensure
++    originals&.each { |name, method| compute.define_singleton_method(name, method) }
++  end
++
++  # No memory for a chunk: a clean error and the slot keeps what it had.
++  def test_a_chunk_without_memory_raises_cleanly
++    made = 0
++    freed = []
++    compute = M::Compute
++    stubs = { create_region: ->(_ctx, bytes, _backed = true) { (made += 1) > 3 ? raise(RuntimeError, 'Vulkan returned -2') : "region #{made} of #{bytes}" },
++              free_region: ->(r) { freed << r }, place_in_region: ->(*) { 0 }, select_region: ->(*) { 0 },
++              bind_ranges: ->(*) { 0 } }
++    originals = stubs.keys.to_h { |name| [name, compute.method(name)] }
++    stubs.each { |name, body| compute.define_singleton_method(name, &body) }
++    lifetime = Object.new
++    def lifetime.defer = nil
++    @graphs.each_with_index { |g, i| @slots.place(g, "ctx #{i}", lifetime) }
++    held = @slots.instance_variable_get(:@held)
++    error = assert_raises(ArgumentError) { @slots.reserve(40_000) }
++    assert_match(/GPU memory is full/, error.message)
++    assert_empty held[0]
++    assert_equal 1, freed.size
++  ensure
++    originals&.each { |name, method| compute.define_singleton_method(name, method) }
++  end
++
++  # A bind that fails leaves the slot as it was, unbinds what may have entered
++  # and frees what it created; the next reserve tries again.
++  def test_a_failed_bind_leaves_the_slot_and_can_be_retried
++    made = 0
++    freed = []
++    calls = []
++    bound = {}
++    fail_bind = true
++    compute = M::Compute
++    stubs = { create_region: ->(_ctx, bytes, _backed = true) { "region #{made += 1} of #{bytes}" },
++              add_region_memory: ->(*) { 0 },
++              free_region: ->(r) { freed << [r, bound.values.include?(r)] },
++              place_in_region: ->(*) { 0 }, select_region: ->(*) { 0 },
++              bind_ranges: lambda do |list|
++                calls << list
++                ranges = list.select { |ctx, *| ctx == 'ctx 0' }
++                if fail_bind
++                  # The first range may have entered before the failure.
++                  _, region, _, start, length = ranges.first
++                  bound[[start, length]] = region
++                  fail_bind = false
++                  raise RuntimeError, 'Vulkan returned -1'
++                end
++                ranges.each do |_, region, _, start, length|
++                  region ? bound[[start, length]] = region : bound.delete([start, length])
++                end
++                0
++              end }
++    originals = stubs.keys.to_h { |name| [name, compute.method(name)] }
++    stubs.each { |name, body| compute.define_singleton_method(name, &body) }
++    lifetime = Object.new
++    def lifetime.defer = nil
++    @graphs.each_with_index { |g, i| @slots.place(g, "ctx #{i}", lifetime) }
++    held = @slots.instance_variable_get(:@held)
++    assert_raises(RuntimeError) { @slots.reserve(40_000) }
++    assert_empty held[0]
++    assert_equal 2, calls.size
++    assert(calls[1].all? { |b| b[1].nil? })
++    assert_equal calls[0].size, calls[1].size
++    assert_equal 2, freed.size
++    assert(freed.none? { |_, still_bound| still_bound })
++    fail_bind = false
++    @slots.reserve(40_000)
++    assert_equal 2, held[0].size
++    assert_equal 3, calls.size
++    assert_equal held[0].sort, bound.values.uniq.sort
++  ensure
++    originals&.each { |name, method| compute.define_singleton_method(name, method) }
++  end
++
++  # If the ranges cannot be unbound, their memory may still be bound: it is not
++  # freed.
++  def test_a_failed_unbind_does_not_free_memory_that_may_still_be_bound
++    made = 0
++    freed = []
++    compute = M::Compute
++    stubs = { create_region: ->(_ctx, bytes, _backed = true) { "region #{made += 1} of #{bytes}" },
++              add_region_memory: ->(*) { 0 }, free_region: ->(r) { freed << r },
++              place_in_region: ->(*) { 0 }, select_region: ->(*) { 0 },
++              bind_ranges: ->(*) { raise RuntimeError, 'Vulkan returned -1' } }
++    originals = stubs.keys.to_h { |name| [name, compute.method(name)] }
++    stubs.each { |name, body| compute.define_singleton_method(name, &body) }
++    lifetime = Object.new
++    def lifetime.defer = nil
++    @graphs.each_with_index { |g, i| @slots.place(g, "ctx #{i}", lifetime) }
++    held = @slots.instance_variable_get(:@held)
++    assert_raises(RuntimeError) { @slots.reserve(40_000) }
++    assert_empty held[0]
++    assert_empty freed
++  ensure
++    originals&.each { |name, method| compute.define_singleton_method(name, method) }
++  end
++
++  # The full memory error names the chunk whose memory was refused.
++  def test_the_full_memory_error_names_the_chunk_that_failed
++    made = 0
++    fail_at = nil
++    compute = M::Compute
++    stubs = { create_region: lambda do |_ctx, bytes, _backed = true|
++                made += 1
++                raise RuntimeError, 'Vulkan returned -2' if made == fail_at
++                "region #{made} of #{bytes}"
++              end,
++              add_region_memory: ->(*) { 0 }, free_region: ->(*) { 0 },
++              place_in_region: ->(*) { 0 }, select_region: ->(*) { 0 }, bind_ranges: ->(*) { 0 } }
++    originals = stubs.keys.to_h { |name| [name, compute.method(name)] }
++    stubs.each { |name, body| compute.define_singleton_method(name, &body) }
++    lifetime = Object.new
++    def lifetime.defer = nil
++    @graphs.each_with_index { |g, i| @slots.place(g, "ctx #{i}", lifetime) }
++    @slots.reserve(20_000)
++    fail_at = made + 2
++    error = assert_raises(ArgumentError) { @slots.reserve(50_000) }
++    assert_match(/no memory for the K\/V past 32768 tokens/, error.message)
++    assert_equal 1, @slots.instance_variable_get(:@held)[0].size
++  ensure
++    originals&.each { |name, method| compute.define_singleton_method(name, method) }
++  end
++
++  # A trim that cannot unbind keeps the chunks it was going to give up.
++  def test_a_failed_trim_bind_keeps_the_chunks
++    made = 0
++    freed = []
++    compute = M::Compute
++    stubs = { create_region: ->(_ctx, bytes, _backed = true) { "region #{made += 1} of #{bytes}" },
++              add_region_memory: ->(*) { 0 }, free_region: ->(r) { freed << r },
++              place_in_region: ->(*) { 0 }, select_region: ->(*) { 0 },
++              bind_ranges: ->(*) { 0 } }
++    originals = stubs.keys.to_h { |name| [name, compute.method(name)] }
++    stubs.each { |name, body| compute.define_singleton_method(name, &body) }
++    lifetime = Object.new
++    def lifetime.defer = nil
++    @graphs.each_with_index { |g, i| @slots.place(g, "ctx #{i}", lifetime) }
++    @slots.reserve(40_000)
++    compute.define_singleton_method(:bind_ranges) { |*| raise RuntimeError, 'Vulkan returned -1' }
++    held = @slots.instance_variable_get(:@held)
++    assert_raises(RuntimeError) { @slots.trim(0) }
++    assert_equal 2, held[0].size
++    assert_empty freed
++  ensure
++    originals&.each { |name, method| compute.define_singleton_method(name, method) }
++  end
++end

@@ -1,0 +1,330 @@
+diff --git a/README.md b/README.md
+index b3d5043..7d1b329 100644
+--- a/README.md
++++ b/README.md
+@@ -39,6 +39,7 @@ The main options are:
+ - `--gpu-sessions N`: keep N sessions in GPU memory (default: as many as fit beside the image encoder). With 1, the server uses 17.6 GiB.
+ - `--cache-size MIB`: main memory for the other sessions (default 4,096).
+ - `--draft FILE`, `--mmproj FILE`: use a local drafter or vision projector.
++- Set `CITRI_CONTEXT_NGRAM=1` to propose repeated text from the last 65,536 tokens during DFlash2 decoding. This is off by default. Each reply starts with DFlash2 and switches to copying when recent results predict at least as many tokens per millisecond. It can speed up copying and editing, but may slow down other tasks. The target verifies every proposal. Changes in floating-point rounding can change the output even with the same seed.
+ - `--disable-draft`, `--disable-vision`: run without speculative decoding or image input.
+ - `--enable-graphics-queue`, `--disable-graphics-queue`: whether to run on the GPU's graphics queue, which is about 2% faster but makes a desktop on the same card stutter (default: only if no monitor is connected to the card when the server starts).
+ - `--chat-template-kwargs JSON`: set variables of the model's chat template; a request's `chat_template_kwargs` override them. For example, the system message starts with today's date, so a conversation is read again from its beginning after midnight; `'{"current_date":""}'` leaves the date out.
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/context_ngram.rb b/lib/citri/engine/museglimmer15/rx7900xtx/context_ngram.rb
+new file mode 100644
+index 0000000..a4465ad
+--- /dev/null
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/context_ngram.rb
+@@ -0,0 +1,102 @@
++require_relative 'dflash2'
++
++class Citri::Engine::MuseGlimmer15::RX7900XTX
++  # Propose one continuation of the current suffix. When no match qualifies,
++  # leave the round entirely to DFlash2.
++  class ContextNgram
++    WINDOW = 65_536
++    MAX_HITS = 64
++    MAX_MATCH = 24
++    DISTANCE = 2048
++    IMAGE = [-1].pack('l<').freeze
++
++    def initialize(ids)
++      # Image placeholders may exceed 32 bits. Preserve a separator.
++      @text = ids.last(WINDOW).map { |id| id.negative? ? -1 : id }.pack('l<*')
++    end
++
++    def push(id)
++      @text << [id].pack('l<')
++      @text = @text.byteslice(-4*WINDOW, 4*WINDOW) if @text.bytesize >= 8*WINDOW
++      @offset = nil if @offset && (@remaining -= 1) < 0
++    end
++
++    # Start with DFlash2. Even on a draft round we can score a possible
++    # copy against the target tokens, without running a second verification.
++    def propose(limit)
++      @candidate = lookup(limit)
++      [@candidate, [nil, *(0...@candidate.size)]] if @candidate && @prefer_copy
++    end
++
++    def observe(position, draft_ms, ids, path, next_id)
++      matched = path.size
++      if draft_ms
++        @draft_rate = rate(@draft_rate, matched, draft_ms)
++        return unless @candidate
++        matched = matches(ids, path, next_id)
++      else
++        track(matched)
++      end
++      cost = DFlash2.verify_ms(position, @candidate.size > 7)
++      @copy_rate = rate(@copy_rate, matched, cost)
++      @prefer_copy = @copy_rate >= @draft_rate
++    end
++
++    # Each round advances by the accepted path plus one target token.
++    # Give the latest tokens/ms estimate half the weight after the first.
++    def rate(previous, accepted, ms)
++      current = (accepted+1.0)/ms
++      previous ? (previous+current)/2 : current
++    end
++
++    def matches(ids, path, next_id)
++      path.each_with_index do |row, i|
++        return i unless @candidate[i] == ids[row-1]
++      end
++      @candidate[path.size] == next_id ? path.size+1 : path.size
++    end
++    private :rate, :matches
++
++    def lookup(limit)
++      @source = nil
++      n = @text.bytesize/4
++      floor = [0, n-WINDOW].max
++      return if n < 9
++      # Search newest first. Leave room for at least six following tokens.
++      key = @text.byteslice(-12, 12)
++      from = (n-9)*4
++      hits = best = 0
++      ids = nil
++      while hits < MAX_HITS && from >= floor*4
++        hit = @text.rindex(key, from)
++        break unless hit && hit >= floor*4
++        from = hit-1
++        next unless hit%4 == 0
++        hits += 1
++        pos = hit/4+3
++        length = 3
++        while length < MAX_MATCH && pos-length > floor
++          word = @text.byteslice(4*(pos-length-1), 4)
++          break if word == IMAGE || word != @text.byteslice(4*(n-length-1), 4)
++          length += 1
++        end
++        next if length <= best
++        distance = n-pos
++        # After a small edit we may still be close to the last copied span.
++        tracked = @offset && (distance-@offset).abs <= 8
++        next unless tracked || length >= (distance < DISTANCE ? 16 : 8)
++        path = @text.byteslice(4*pos, 4*limit).unpack('l<*').take_while { |id| id >= 0 }
++        next if path.size < 6
++        best, ids, @source = length, path, distance
++        break if best == MAX_MATCH
++      end
++      ids
++    end
++
++    def track(accepted)
++      return unless @source
++      @offset = accepted >= 4 ? @source : nil
++      @remaining = 32
++    end
++  end
++end
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+index c9eb32a..072d558 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+@@ -366,7 +366,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       timings&.finish_prompt
+       if @drafter
+         _, _, drafted, accepted, = MuseDFlash.decode(@target, @drafter, @vocab, token, limit, @capacity, @target.widest, sampling, rng,
+-                                                     between: method(:take_turns), &emit)
++                                                     between: method(:take_turns), context: ids, &emit)
+         timings&.record_drafts(drafted, accepted)
+       else
+         limit.times do |i|
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
+index addcab4..1ce01c3 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
+@@ -3,6 +3,7 @@ require_relative 'muse_verifier'
+ require_relative 'muse_drafter'
+ require_relative 'muse_sampling'
+ require_relative 'dflash2'
++require_relative 'context_ngram'
+ 
+ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   # Runs the Muse Glimmer drafter on the target's device. Committed rows
+@@ -148,12 +149,14 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   # anchor's deferred injection must be pending in the drafter. between is
+   # called between rounds, and may save the state of both and restore it.
+   module MuseDFlash
+-    def self.decode(v, d, vocab, anchor, limit, capacity, width, sampling, rng, between: nil)
++    def self.decode(v, d, vocab, anchor, limit, capacity, width, sampling, rng, between: nil, context: nil)
+       clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+       rounds = emitted = proposed = accepted = 0
+       elapsed = Hash.new(0.0)
++      history = ContextNgram.new(context) if context && ENV['CITRI_CONTEXT_NGRAM'] == '1'
+       emit = lambda do |id|
+         break false if Vocab.eog?(vocab, id)
++        history&.push(id)
+         yield id
+         emitted += 1
+         emitted < limit
+@@ -165,13 +168,23 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         pos = v.position
+         t = clock.call
+         fits = [width, 8].find { |w| w <= width && pos+w <= capacity }
+-        ids, parents, ms = fits ? DFlash2.tree(d, pos, anchor, fits, sampling, pace) : [[], nil, nil]
++        if !fits
++          ids, parents, ms = [], nil, nil
++        elsif history && (copy = history.propose(fits-1))
++          # No lattice run to consume the previous round's deferred rows.
++          d.flush_injection
++          ids, parents = copy
++          ms = nil
++        else
++          ids, parents, ms = DFlash2.tree(d, pos, anchor, fits, sampling, pace)
++        end
+         elapsed[:draft] += clock.call-t
+         t = clock.call
+         rows = v.verify([anchor]+ids, parents: parents)
+         elapsed[:verify_run] += clock.call-t
+         path, next_id, sampling = DFlash2.follow(ids, parents, rows, sampling, rng) { |row| v.logits(row) }
+         pace.add(path.size+1, ms) if ms
++        history.observe(pos, ms, ids, path, next_id) if history && fits
+         v.commit([0]+path)
+         good = path.size
+         t = clock.call
+diff --git a/test/context_ngram_test.rb b/test/context_ngram_test.rb
+new file mode 100644
+index 0000000..1b14480
+--- /dev/null
++++ b/test/context_ngram_test.rb
+@@ -0,0 +1,138 @@
++require 'minitest/autorun'
++require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative'
++
++class ContextNgramTest < Minitest::Test
++  M = Citri::Engine::MuseGlimmer15::RX7900XTX
++  History = M::ContextNgram
++
++  def test_short_prompt_and_packed_alignment
++    (0..3).each { |size| assert_nil History.new([1]*size).lookup(7) }
++    # The suffix occurs one byte into the first packed word.
++    prefix = (1..16).to_a
++    assert_nil History.new(prefix.map { |id| id << 8 } + [0]*16 + prefix).lookup(15)
++  end
++
++  def test_matching_and_continuation_stop_at_images
++    prefix = (1..16).to_a
++    image = -(1 << 48)
++    assert_nil History.new(prefix + [image] + [1]*8 + prefix).lookup(15)
++    ids = History.new(prefix + [42]*6 + [image] + prefix).lookup(15)
++    assert_equal [42]*6, ids
++    split = prefix.first(8) + [image] + prefix.last(8)
++    assert_nil History.new(split + [70]*15 + split).lookup(15)
++  end
++
++  def test_window_expires_matches_even_after_compaction
++    prefix = (1..16).to_a
++    history = History.new(prefix + [42]*(History::WINDOW-prefix.size))
++    (History::WINDOW-prefix.size).times { history.push(0) }
++    prefix.each { |id| history.push(id) }
++    assert_nil history.lookup(15)
++    (100..115).each { |id| history.push(id) }
++    prefix.each { |id| history.push(id) }
++    assert_equal (100..106).to_a, history.lookup(7)
++  end
++
++  def test_distance_threshold_and_row_limit
++    prefix = (1..8).to_a
++    near = prefix + [42]*(2047-prefix.size) + prefix
++    assert_nil History.new(near).lookup(7)
++    far = prefix + [42]*(2048-prefix.size) + prefix
++    [7,15].each do |limit|
++      ids = History.new(far).lookup(limit)
++      assert_equal [42]*limit, ids
++    end
++  end
++
++  def test_longest_match_then_most_recent
++    prefix = (1..20).to_a
++    text = prefix + [41]*15 + prefix + [42]*15 + prefix.last(16) + [43]*15
++    assert_equal [42]*15, History.new(text+prefix).lookup(15)
++  end
++
++  def test_tracking_resumes_after_edit_and_stops_after_miss
++    prefix = (1..16).to_a
++    h = History.new(prefix + (100..160).to_a + prefix)
++    assert_equal (100..114).to_a, h.lookup(15)
++    h.track(4)
++    [100,101,102,103,999,105,106,107].each { |id| h.push(id) }
++    assert_equal (108..114).to_a, h.lookup(7)
++    h.track(0)
++    [888,109,110,111].each { |id| h.push(id) }
++    assert_nil h.lookup(7)
++  end
++
++  def test_tracking_expires_after_32_tokens
++    prefix = (1..16).to_a
++    [32,33].each do |n|
++      history = History.new(prefix + (100..160).to_a + prefix)
++      history.lookup(15)
++      history.track(4)
++      ((100..103).to_a + [999]*(n-7) + (100+n-3...100+n).to_a).each { |id| history.push(id) }
++      if n == 32
++        assert_equal (132..138).to_a, history.lookup(7)
++      else
++        assert_nil history.lookup(7)
++      end
++    end
++  end
++
++  def test_first_match_is_scored_on_the_draft_path
++    prefix = (1..16).to_a
++    [7,15].each do |limit|
++      h = History.new(prefix + (100..160).to_a + prefix)
++      assert_nil h.propose(limit)
++      # The second token on the path is in row 3, not row 2.
++      h.observe(0, 24.0, [100,999,101,102], [1,3,4], 103)
++      [100,101,102,103].each { |id| h.push(id) }
++      ids, parents = h.propose(limit)
++      assert_equal (104...104+limit).to_a, ids
++      assert_equal [nil, *(0...limit)], parents
++      h.observe(4, nil, ids, [], 888)
++      h.push(888)
++      [106,107,108].each { |id| h.push(id) }
++      assert_nil h.lookup(limit)
++    end
++  end
++
++  def test_miss_falls_back_and_a_later_match_can_resume_copying
++    prefix = (1..16).to_a
++    h = History.new(prefix + (100..160).to_a + prefix)
++    assert_nil h.propose(15)
++    h.observe(0, 24.0, [100,101,102,103], [1,2,3,4], 104)
++    [100,101,102,103,104].each { |id| h.push(id) }
++    ids, = h.propose(15)
++    refute_nil ids
++    h.observe(5, nil, ids, [], 888)
++    h.push(888)
++    assert_nil h.propose(15)
++    h.observe(6, 24.0, [999], [], 1)
++    prefix.each { |id| h.push(id) }
++    assert_nil h.propose(15)
++    h.observe(22, 24.0, [100,101,102], [1,2,3], 103)
++    [100,101,102,103].each { |id| h.push(id) }
++    refute_nil h.propose(15)
++  end
++
++  def test_shadow_match_does_not_start_tracking
++    prefix = (1..16).to_a
++    h = History.new(prefix + (100..160).to_a + prefix)
++    assert_nil h.propose(15)
++    h.observe(0, 24.0, [100,101,102,103], [1,2,3,4], 999)
++    [100,101,102,103,999,105,106,107].each { |id| h.push(id) }
++    assert_nil h.propose(15)
++  end
++
++  def test_bonus_token_can_make_copying_worthwhile
++    prefix = (1..16).to_a
++    h = History.new(prefix + (100..160).to_a + prefix.first(9))
++    assert_nil h.propose(15)
++    h.observe(0, 24.0, [10,11,12,13,14,15,999], (1..6).to_a, 16)
++    (10..16).each { |id| h.push(id) }
++    assert_nil h.propose(15)
++    # The draft rate is (7+4)/48. Only 5/20 exceeds it, not 4/20.
++    h.observe(7, 24.0, [100,101,102,9,9,9,9], [1,2,3], 103)
++    [100,101,102,103].each { |id| h.push(id) }
++    refute_nil h.propose(15)
++  end
++end

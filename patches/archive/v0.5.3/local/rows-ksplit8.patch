@@ -1,0 +1,55 @@
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+@@ -98,6 +98,20 @@
+ build/muse_rows8.spv: shaders/muse_rows.comp | build
+ 	glslc --target-env=vulkan1.3 -DTOKENS=8 -O $< -o $@
+ 
++all: build/muse_rows2_k8.spv build/muse_rows4_k8.spv build/muse_rows8_k8.spv build/muse_rows_swiglu2_k8.spv build/muse_rows_swiglu4_k8.spv build/muse_rows_swiglu8_k8.spv
++build/muse_rows2_k8.spv: shaders/muse_rows.comp | build
++	glslc --target-env=vulkan1.3 -DTOKENS=2 -DKSPLIT=8 -O $< -o $@
++build/muse_rows4_k8.spv: shaders/muse_rows.comp | build
++	glslc --target-env=vulkan1.3 -DTOKENS=4 -DKSPLIT=8 -O $< -o $@
++build/muse_rows8_k8.spv: shaders/muse_rows.comp | build
++	glslc --target-env=vulkan1.3 -DTOKENS=8 -DKSPLIT=8 -O $< -o $@
++build/muse_rows_swiglu2_k8.spv: shaders/muse_rows.comp | build
++	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=2 -DKSPLIT=8 -O $< -o $@
++build/muse_rows_swiglu4_k8.spv: shaders/muse_rows.comp | build
++	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=4 -DKSPLIT=8 -O $< -o $@
++build/muse_rows_swiglu8_k8.spv: shaders/muse_rows.comp | build
++	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=8 -DKSPLIT=8 -DFORCE_HALVES -O $< -o $@
++
+ build/muse_rows_swiglu1.spv: shaders/muse_rows.comp | build
+ 	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=1 -O $< -o $@
+ 
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -670,6 +670,14 @@
+       fused.equal?(@dispatches) ? [] : [['decode', fused]]
+     end
+ 
++    prepend(Module.new do
++      ROWS_K8 = %w[muse_rows2 muse_rows4 muse_rows8 muse_rows_swiglu2 muse_rows_swiglu4 muse_rows_swiglu8].freeze
++      def shader_path(name)
++        return super unless ROWS_K8.include?(name) && !workspace_bytes && ENV['CITRI_ROWS_KSPLIT8'] == '1'
++        super("#{name}_k8")
++      end
++    end)
++
+     # The model's activation quantization of a projection input.
+     def quantize_input(x, cols)
+       raise ArgumentError, "quantized widths must be multiples of 256, not #{cols}" unless (cols % 256).zero?
+diff --git a/shaders/muse_rows.comp b/shaders/muse_rows.comp
+--- a/shaders/muse_rows.comp
++++ b/shaders/muse_rows.comp
+@@ -28,7 +28,9 @@
+ #ifndef TOKENS
+ #define TOKENS 8
+ #endif
++#ifndef KSPLIT
+ #define KSPLIT 16
++#endif
+ layout(local_size_x=32*KSPLIT) in;
+ layout(constant_id=1) const uint packed=0;
+ layout(binding=0,std430) buffer Arena { uint w[]; };

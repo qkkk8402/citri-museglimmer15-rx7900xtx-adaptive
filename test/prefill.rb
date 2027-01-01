@@ -10,7 +10,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   kernels = graph.instance_variable_get(:@prompt_kernels).invert
   schedules = graph.instance_variable_get(:@tails).transform_values(&:last)
   schedules[512] = graph.instance_variable_get(:@prompt_dispatches)
-  raise 'wrong prefill schedules' unless schedules.keys == [128, 256, 384, 512]
+  step = quant == 'Q4_K_XL' ? 64 : 128
+  raise 'wrong prefill schedules' unless schedules.keys == step.step(512, step).to_a
   # Upstream overlaps the gate in verification and uses the standard wide prefill order.
   verify = graph.instance_variable_get(:@verify).fetch(16).last
   schedules.merge(16 => verify).each do |width, ops|

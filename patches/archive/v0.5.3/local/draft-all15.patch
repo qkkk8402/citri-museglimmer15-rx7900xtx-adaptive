@@ -1,0 +1,98 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb b/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
+@@ -62,7 +62,13 @@
+         extra = verify_ms(position,true)-verify_ms(position,false)
+         branches = nodes.drop(7).sum(&:first)-extra*pace.per_ms
+         seven = nodes.first(7)
+-        deeper = seven.size == 7 && seven.each_with_index.all? { |n,i| n[2] == i } ? seven.last.first*REST_TOKENS-(extra+REST_MS)*pace.per_ms : 0.0
++        deeper = if raw.bytesize > 7*1088
++                   0.0
++                 elsif seven.size == 7 && seven.each_with_index.all? { |n,i| n[2] == i }
++                   seven.last.first*REST_TOKENS-(extra+REST_MS)*pace.per_ms
++                 else
++                   0.0
++                 end
+         if deeper > 0 && deeper > branches
+           nodes = grow(raw+handle.rest_lattice,room,temperature,known)
+           ids, ms = 15, ms+extra+REST_MS
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -49,8 +49,14 @@
+       super(draft, 0...LAYERS, capacity, batch: BLOCK)
+     end
+ 
+-    def lattice_bytes = PROPOSALS*LATTICE_WORDS*4
+-    def rest_bytes = REST*LATTICE_WORDS*4
++    def all15_head?
++      return @all15_head unless @all15_head.nil?
++      t = @target.tensors.fetch('output.weight')
++      @all15_head = ENV['CITRI_DRAFT_ALL15'] == '1' && strips?(t) && (@vocab % 16).zero?
++    end
++
++    def lattice_bytes = (all15_head? ? BLOCK-1 : PROPOSALS)*LATTICE_WORDS*4
++    def rest_bytes = all15_head? ? 0 : REST*LATTICE_WORDS*4
+     def window = meta('attention.sliding_window')
+ 
+     # The device memory of the target's feature rings (MuseVerifier ring:)
+@@ -86,6 +92,13 @@
+       ops = super
+       ops.each { |kernel, _, args| args[0] = prompt_kernel(*args[0]) if kernel == :direct && args[0].is_a?(Array) }
+       last = ops.index { |op| op.equal?(@inject_last) } or raise 'injection ops were rewritten'
++      if all15_head?
++        return case @part
++               when :inject then ops.first(last+1)
++               when :rest then []
++               else ops
++               end
++      end
+       rest = ops.index { |op| op.equal?(@rest_first) } or raise 'proposal ops were rewritten'
+       case @part
+       when :inject then ops.first(last+1)
+@@ -111,7 +124,7 @@
+       Compute.check(Compute.begin_extra(ctx, REST_MODE-2))
+       Compute.inputs(ctx, [])
+       record_grids(ctx, @part_schedules.fetch(REST_MODE).last)
+-      Compute.output(ctx, @output*4+lattice_bytes, rest_bytes)
++      Compute.output(ctx, @output*4+lattice_bytes, rest_bytes) if rest_bytes.positive?
+       Compute.check(Compute.finish(ctx))
+     end
+ 
+@@ -305,21 +318,27 @@
+       gate = matrix('selector_hidden', norm(x, 'output_norm', @emb))
+       offset, t, = weight('output.weight')
+       cols, = t.dims
+-      logits = reserve(8*@vocab)
++      logits = reserve((all15_head? ? BLOCK : 8)*@vocab)
+       tables = %w[selector_predecessor selector_successor].map { |name| @model.tensors.fetch(name + '.weight') }
+       tables.each { |table| raise ArgumentError, "#{table.name} of #{@model.path} must be BF16, not #{table.type}" unless table.type == 'BF16' }
+       @predecessor, @successor = Array.new(2) { reserve(@vocab*RANK/2) }
+       result = alloc(@emb)
+       before = 0
+-      [[0, PROPOSALS], [PROPOSALS, REST]].each do |first, rows|
+-        # One kernel reads the head once for up to eight rows, as
+-        # verification does.
+-        params = [0, @quantized.fetch(y)+(first+1)*10*cols/32, logits, cols, offset, 0, 0, 0, @table_offset, @vocab, 0, 0, rows]
+-        kernel, group_rows = strips?(t) ? ['muse_rows8', 32] : ['muse_verify_rows8', 8]
+-        direct_variant(kernel, [projection_format(t), 0], params, @vocab/group_rows, 1)
+-        @rest_first = @dispatches.last if first.positive?
++      ranges = all15_head? ? [[0, BLOCK-1]] : [[0, PROPOSALS], [PROPOSALS, REST]]
++      ranges.each do |first, rows|
++        if all15_head?
++          params = [0, @quantized.fetch(y), logits, cols, offset, 0, 0, 0, @table_offset, @vocab, 0, 0, BLOCK]
++          direct_variant('muse_verify_int8', [projection_format(t), 0], params, @vocab/16, 1)
++        else
++          # One kernel reads the head once for up to eight rows, as
++          # verification does.
++          params = [0, @quantized.fetch(y)+(first+1)*10*cols/32, logits, cols, offset, 0, 0, 0, @table_offset, @vocab, 0, 0, rows]
++          kernel, group_rows = strips?(t) ? ['muse_rows8', 32] : ['muse_verify_rows8', 8]
++          direct_variant(kernel, [projection_format(t), 0], params, @vocab/group_rows, 1)
++          @rest_first = @dispatches.last if first.positive?
++        end
+         lists = Array.new(2) { reserve(rows*((@vocab+255)/256)*CANDIDATES*2) }
+-        input, count, pass = logits, @vocab, 0
++        input, count, pass = all15_head? ? logits+@vocab : logits, @vocab, 0
+         loop do
+           groups = (count+255)/256
+           out = lists[pass%2]

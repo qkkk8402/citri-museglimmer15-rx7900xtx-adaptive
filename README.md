@@ -18,7 +18,7 @@ cd citri-museglimmer15-rx7900xtx-adaptive
 
 ビルドの並列度は `./build.sh --jobs 4` で指定できます。[ビルドとテストの詳細](docs/usage.md#ビルドとテスト) ・ [上流の更新手順](docs/usage.md#上流エンジンとコアの更新)
 
-上流エンジン v0.5.3（`a389dca`）と Citri コア v0.2.3+（`295acf5`）を [engine.lock](engine.lock)・[core.lock](core.lock) で固定しています。未マージの [上流 PR バックポート](patches/upstream/README.md)（#37・#38・#40）と [独自パッチ](patches/local/README.md) を適用します。既存の環境を更新する場合は `./build.sh` で再ビルドしてください。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
+[engine.lock](engine.lock) は v0.5.8 に #47 をマージした `1948079`、[core.lock](core.lock) は Citri v0.2.6（`203cd5b`）です。更新後は `./build.sh` で再ビルドしてください。適用する差分は [上流PR](patches/upstream/README.md) と [独自パッチ](patches/local/README.md) に記載しています。[Terminal-Benchの測定結果](RESULTS.md) には 0.4.1（各構成 3 周・CVEC 有無）と移行前の記録を掲載しています。
 
 ## 起動
 
@@ -39,7 +39,7 @@ Q5_K_M 版や IQ4_XS 版を使う場合は次のように指定します。2行�
 ./serve.sh --quant IQ4_XS
 ```
 
-既定の adaptive は上流の best-first ツリー検証を使います。[検証方式と起動例](docs/usage.md#ツリー検証)
+既定の adaptive は上流の best-first ツリー検証を使います。KVキャッシュの段階的な確保、出力ヘッドと作業領域の共有、待機中の画像エンコーダー解放を適用しています。[メモリ管理](docs/implementation.md#セッションとvram)。[検証方式と起動例](docs/usage.md#ツリー検証)
 
 `--quant Q5_K_M` は外付けの [k_strips/](k_strips/) モジュール（可逆 16 行ストリップ配置＋専用 INT8 WMMA／複数行シェーダー）により、最大 16 行検証と高速な prefill／decode で動作します。`Q4_K_XL` の既定経路には影響せず、`CITRI_K_STRIPS=0` で無効化できます。
 
@@ -54,6 +54,7 @@ API は `http://127.0.0.1:18653/v1` で待ち受けます。認証はありま�
 | `--weights-dir DIR` | `WEIGHTS_DIR` | 上記の探索先 | モデルディレクトリ |
 | `--quant QUANT` | `TARGET_QUANT` | `Q4_K_XL` | ターゲットを `Q4_K_XL`、`Q5_K_M`、`IQ4_XS` から選択。ドラフトは共通 |
 | `--mode MODE` | `MODE` | `adaptive` | `adaptive` は対応する経路で最大16行、`fixed` は上流の8行幅に制限 |
+| `--opt context-ngram` | `CITRI_CONTEXT_NGRAM=1` | 無効 | 履歴からの全文転記・編集で、期待速度に応じてDFlash2を省略。反復置換では遅くなる場合があります |
 | `--port PORT` | `PORT` | `18653` | ローカルの待ち受けポート（1024～65535） |
 | `--cpus LIST` | `CPUS` | `2-5` | `taskset` に渡す利用可能な CPU 番号 |
 | `--context-size N` | `CONTEXT_SIZE` | `131072` | コンテキスト長。増やすと VRAM 使用量が増える場合があります |
@@ -73,3 +74,4 @@ CLI オプションは対応する環境変数より優先されます。モデ�
 - [UD-Q5_K_M 向け K-strips 外付けモジュール](k_strips/README.md)
 - [オプトイン設定と廃止した実験機能の評価](docs/opt-in-evaluation.md)
 - [ベンチマーク結果と測定条件](RESULTS.md)
+- [RX 7900 XTXの最適化候補と検証状況](docs/optimization-summary.md)

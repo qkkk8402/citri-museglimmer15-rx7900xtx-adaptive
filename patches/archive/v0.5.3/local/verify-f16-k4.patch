@@ -1,0 +1,31 @@
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/shaders.mk
+@@ -117,6 +117,11 @@
+ 	glslc --target-env=vulkan1.3 -O $< -o $@.strict
+ 	$(RUBY) $(RELAX) $@.strict $@
+ 
++all: build/muse_verify_f16_k4.spv
++build/muse_verify_f16_k4.spv: shaders/muse_verify_f16.comp $(RELAX) | build
++	glslc --target-env=vulkan1.3 -DKSPLIT=4 -O $< -o $@.strict
++	$(RUBY) $(RELAX) $@.strict $@
++
+ build/muse_verify_int8.spv: shaders/muse_verify_int8.comp shaders/private_words.glsl $(RELAX) | build
+ 	glslc --target-env=vulkan1.3 -O $< -o $@.strict
+ 	$(RUBY) $(RELAX) $@.strict $@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_drafter.rb
+@@ -334,5 +334,12 @@
+       end
+       result
+     end
++
++    prepend(Module.new do
++      def shader_path(name)
++        return super unless name == 'muse_verify_f16' && !workspace_bytes && ENV['CITRI_VERIFY_F16_K4'] == '1'
++        super('muse_verify_f16_k4')
++      end
++    end)
+   end
+ end

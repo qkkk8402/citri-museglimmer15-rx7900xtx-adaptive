@@ -1,0 +1,30 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -583,6 +583,26 @@
+       arena[@ones*4, @emb*4] = [1.0].pack('e') * @emb if @ones
+     end
+ 
++    prepend(Module.new do
++      private
++
++      def schedule_prompt_attention(groups, args, heads, merge)
++        prev = @_slide_attn4
++        @_slide_attn4 = !args[10].zero? && (args[7] % (4 * (@batch <= 8 ? 2 : 1))).zero? && ENV['CITRI_SLIDE_ATTN4'] == '1'
++        super
++      ensure
++        @_slide_attn4 = prev
++      end
++
++      def prompt_attention_waves
++        (@_slide_attn4 && super == 8) ? 4 : super
++      end
++
++      def prompt_attention_kernel
++        (@_slide_attn4 && super == 'muse_prompt_attention') ? 'muse_prompt_attention4' : super
++      end
++    end)
++
+     # A branch normalized with its weight for the residual stream: block sums
+     # of squares in parallel, then one RMS factor. Returns [weighted, factor].
+     def branch_norm(x, name)

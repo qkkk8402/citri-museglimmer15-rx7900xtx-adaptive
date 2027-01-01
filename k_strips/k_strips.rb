@@ -5,6 +5,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     OPTIMIZED_DIR = File.expand_path('../build/optimized', __dir__)
     TYPES = %w[Q4_K Q5_K Q6_K].freeze
     FORMAT_OFFSET = 64
+    FORMATS = TYPES.map { |type| FORMAT_OFFSET + GGUF::TYPES.index(type) }.freeze
     PROMPT_PROJECTIONS = %w[
       muse_k_matrix_int8 muse_k_matrix_swiglu
       muse_k_verify_int8 muse_k_verify_swiglu
@@ -53,7 +54,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
       private
 
-      def k_strip_format?(fmt) = fmt >= KStrips::FORMAT_OFFSET
+      def k_strip_format?(fmt) = KStrips::FORMATS.include?(fmt)
 
       # Whether a non-recoded Q4_K / Q5_K / Q6_K matrix is stored as 16-row strips.
       def k_strips?(t)
