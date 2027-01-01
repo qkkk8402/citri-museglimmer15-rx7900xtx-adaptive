@@ -1,4 +1,5 @@
 require 'securerandom'
+require_relative 'engine_options'
 
 # Server-only diagnostics. Keep only counters, monotonic times and server IDs.
 # Use fixed categories, never raw text, token IDs or cache fingerprints.
@@ -40,8 +41,7 @@ module AdaptiveRequestStats
         images: prepared.respond_to?(:images) ? prepared.images.size : 0
       }
       if prepared.respond_to?(:sampling) && prepared.sampling
-        fields = %i[temperature reasoning_temperature top_k top_p min_p presence_penalty repetition_penalty]
-        @input[:sampling] = fields.to_h { |field| [field, prepared.sampling.public_send(field)] }.compact
+        @input[:sampling] = AdaptiveEngineOptions.sampling(prepared.sampling)
       end
       role = messages.last&.fetch('role', nil)
       @input[:last_role] = role if %w[user tool assistant system developer].include?(role)

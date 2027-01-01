@@ -57,9 +57,11 @@ API は `http://127.0.0.1:18653/v1` で待ち受けます。認証はありま�
 | `--opt context-ngram` | `CITRI_CONTEXT_NGRAM=1` | 無効 | 履歴からの全文転記・編集で、期待速度に応じてDFlash2を省略。反復置換では遅くなる場合があります |
 | `--port PORT` | `PORT` | `18653` | ローカルの待ち受けポート（1024～65535） |
 | `--cpus LIST` | `CPUS` | `2-5` | `taskset` に渡す利用可能な CPU 番号 |
+| `--parallel N` | `CITRI_PARALLEL` | `1` | [GPU を交代で使うリクエスト数の上限](docs/usage.md#複数リクエストの交代実行) |
 | `--context-size N` | `CONTEXT_SIZE` | `131072` | コンテキスト長。増やすと VRAM 使用量が増える場合があります |
 | `--vision MODE` | `VISION` | `auto` | 画像処理モード（`auto`、`gpu`、`cpu`、`off`） |
 | `--mmproj FILE` | `MMPROJ` | 自動検索 | 画像プロジェクターの GGUF |
+| `--response-info MODE` | `CITRI_RESPONSE_INFO` | `standard` | [生成応答の追加情報](docs/usage.md#生成応答の情報量)を `minimal`、`standard`、`full` から選択 |
 | `--stats-log FILE` | — | 無効 | [本文を含めないリクエスト統計とキャッシュ診断](docs/usage.md#リクエスト統計とキャッシュ診断) |
 | `--no-models-autoload` | — | 無効 | [pi-comfy-handoff](docs/usage.md#pi-comfy-handoff-と併用する) 用にモデル未ロードで起動 |
 

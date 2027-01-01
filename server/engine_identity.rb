@@ -33,21 +33,80 @@ module AdaptiveEngineIdentity
   IDENTITY = read(File.expand_path('..', __dir__))
   private_constant :IDENTITY
 
-  def initialize(cvec_settings: nil, **kwargs)
+  def initialize(cvec_settings: nil, response_info: 'standard', **kwargs)
+    raise ArgumentError, 'invalid response_info' unless %w[minimal standard full].include?(response_info)
+    @response_info = response_info
     @adaptive_cvec_settings = cvec_settings
     options = AdaptiveEngineOptions.snapshot(cvec_enabled: !cvec_settings.nil?)
-    @adaptive_response_metadata = IDENTITY.merge(engine_options: options).freeze
     super(**kwargs)
+    @adaptive_response_metadata = IDENTITY.merge(engine_options: options.merge(parallel: parallel).freeze).freeze
   end
 
   def properties
-    properties = super.merge(@adaptive_response_metadata)
+    properties = super.merge(@adaptive_response_metadata, engine_settings: engine_settings)
     properties[:cvec] = @adaptive_cvec_settings if @adaptive_cvec_settings
     properties
   end
 
   private
 
-  def complete_response(base, ...) = super(base.merge(@adaptive_response_metadata), ...)
-  def stream_response(env, base, ...) = super(env, base.merge(@adaptive_response_metadata), ...)
+  def engine_settings
+    {
+      response_info: @response_info, context_size: context_size, parallel: parallel, cvec: @adaptive_cvec_settings,
+      dflash_stats: !!@stats_response, stats_log: @stats_instance ? 'detailed' : (@stats_log ? 'dflash' : 'off')
+    }.compact
+  end
+
+  def generation_settings(prepared, request, limit)
+    settings = {max_tokens: limit, cache_prompt: request.reuse, seed: request.seed}
+    if prepared.respond_to?(:sampling) && prepared.sampling
+      settings[:sampling] = AdaptiveEngineOptions.sampling(prepared.sampling)
+    end
+    if request.chat
+      data = request.data
+      effort = data['reasoning_effort'] || data.fetch('chat_template_kwargs', {})['reasoning_effort'] ||
+               @template_kwargs&.fetch('reasoning_effort', nil)
+      settings[:reasoning_effort] = effort if %w[low medium high xhigh].include?(effort)
+    end
+    settings
+  end
+
+  def complete(prepared, request, limit, timings, &emit)
+    return super unless @response_info == 'full'
+
+    settings = Thread.current[:citri_response_settings]
+    settings[:generation_settings] = generation_settings(prepared, request, limit) if settings
+    super
+  end
+
+  # The core builds its request and clips the limit before calling complete.
+  # Bind the output to this invocation of generate, including deferred SSE bodies.
+  # Only add it to the envelope after all token events have been serialized.
+  def with_settings(base, generate)
+    return generate unless @response_info == 'full'
+
+    proc do |&emit|
+      previous = Thread.current[:citri_response_settings]
+      settings = Thread.current[:citri_response_settings] = {}
+      result = generate.call(&emit)
+      base.update(settings, engine_settings: engine_settings)
+      result
+    ensure
+      Thread.current[:citri_response_settings] = previous
+    end
+  end
+
+  def complete_response(base, chat, generate)
+    return super if @response_info == 'minimal'
+
+    envelope = base.merge(@adaptive_response_metadata)
+    super(envelope, chat, with_settings(envelope, generate))
+  end
+
+  def stream_response(env, base, chat, usage, live, generate, progress, report)
+    return super if @response_info == 'minimal'
+
+    envelope = base.merge(@adaptive_response_metadata)
+    super(env, envelope, chat, usage, live, with_settings(envelope, generate), progress, report)
+  end
 end

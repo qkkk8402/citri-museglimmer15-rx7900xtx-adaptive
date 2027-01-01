@@ -1,5 +1,6 @@
 require 'minitest/autorun'
 require 'tmpdir'
+require 'timeout'
 require 'citri/open_ai'
 require 'citri/local_client'
 require 'citri/prompt_cache'
@@ -36,12 +37,14 @@ class RequestStatsTest < Minitest::Test
 
   class Provider
     include Citri::OpenAI
-    def initialize(budget: 1)
-      @cache = Cache.new(context_size, ram_mib: budget)
+    attr_reader :parallel
+
+    def initialize(budget: 1, parallel: 2, cache: nil)
+      @parallel = parallel
+      @cache = cache || Cache.new(context_size, ram_mib: budget)
     end
     def close = @cache.close
     def context_size = 131072
-    def parallel = 2
     def model_id = 'test'
     def default_seed = 42
     def max_output_tokens = 32
@@ -65,10 +68,10 @@ class RequestStatsTest < Minitest::Test
     include AdaptiveEngineIdentity
   end
 
-  def with_log(budget: 1)
+  def with_log(**options)
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'stats.jsonl')
-      engine = Engine.new(budget: budget)
+      engine = Engine.new(**options)
       AdaptiveDFlashStats.install(engine, 'CITRI_CACHE_STATS'=>'1', 'CITRI_DFLASH_STATS_LOG'=>path)
       begin
         yield Citri::LocalClient.new(engine), path
@@ -128,6 +131,55 @@ class RequestStatsTest < Minitest::Test
       assert_equal 'disabled', disabled.dig('cache','decision')
       assert_nil disabled.dig('cache','best_common_n')
       assert disabled.dig('request','stream')
+    end
+  end
+
+  # Advance the scheduler clock only after the second request has queued.
+  # The real Citri lock and cache must park the first request and restore it.
+  class TurnCache < Cache
+    attr_reader :started, :events
+
+    def initialize
+      super(512, ram_mib: 1)
+      @started, @events = Queue.new, []
+      @gpu.define_singleton_method(:clock) { @test_clock || 0.0 }
+      @gpu.define_singleton_method(:advance) { @test_clock = 2.0 }
+    end
+
+    def decode(ids, boundary, limit, sampling, seed, timings)
+      if ids.size == 100
+        @events << :started
+        @started << true
+        Thread.pass until @gpu.wanted?
+        @gpu.advance
+        yield_generation
+        raise 'lost prompt state' unless @target.tokens == ids[0...-1]
+        @events << :resumed
+      else
+        @events << :short
+      end
+      super
+    end
+  end
+
+  def test_parallel_handoff
+    cache = TurnCache.new
+    with_log(parallel: 2, cache: cache, response_info: 'full') do |client, path|
+      Timeout.timeout(5) do
+        long = Thread.new { client.post('/v1/completions', prompt: 'x'*100, seed: 101) }
+        cache.started.pop
+        short = client.post('/v1/completions', prompt: 'y'*10, seed: 202)
+        assert_equal 202, short.dig('generation_settings', 'seed')
+        assert_equal 101, long.value.dig('generation_settings', 'seed')
+        assert_equal 2, short.dig('engine_options', 'parallel')
+        assert_equal 100, long.value.dig('usage', 'prompt_tokens')
+        assert_equal [:started, :short, :resumed], cache.events
+        rows = File.readlines(path).map { |line| JSON.parse(line) }
+        assert_equal [10, 100], rows.map { |r| r.dig('request', 'input_n') }.sort
+        assert rows.all? { |r| r.dig('engine_options', 'parallel') == 2 }
+      ensure
+        long&.kill&.join
+      end
     end
   end
 

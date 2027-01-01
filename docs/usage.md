@@ -38,6 +38,19 @@ CITRI_TREE_LIMIT8=1 ./serve.sh --quant Q4_K_XL
 
 短いGPU処理では上流のポーリングを使います。`CITRI_XTX_POLL=0 ./serve.sh` でブロッキング待機に切り替えられます。通常の起動では上流の先頭キャッシュと既知部分のトークン再利用が働きます。
 
+### 複数リクエストの交代実行
+
+`--parallel N`（環境変数 `CITRI_PARALLEL`）は推論を同時に進めるリクエスト数の上限です。既定の `1` は直列実行です。長い補助推論と短い通常推論が重なる場合は、まず `2` で試せます。ルーター経由でも同じ設定が有効です。
+
+```bash
+mkdir -p work
+./serve.sh --parallel 2 --opt context-ngram --stats-log work/stats.jsonl
+```
+
+上流 Citri は GPU を一度に1件に割り当て、ほかに待機中の処理があれば、原則1秒以上使用した後に prefill バッチや Verify ラウンドの境界で実行権を譲ります。交代にはセッション状態を保持または退避できる空きが必要です。待ち時間に1秒の上限があるわけではありません。GPU スロット数は従来どおり VRAM の空きに応じて決まります。DFlash2 と prefill がメモリを共有する構成で `2` 以上を指定すると、上流エンジンが起動を拒否します。必要に応じて `--context-size` を小さくしてください。
+
+`/props`、生成応答（`minimal` を除く）、統計ログの `engine_options.parallel` で設定を確認できます。効果の比較には詳細ログの `phases.admission_ms`（生成枠待ち）、`gpu_wait_ms`（最初の GPU 待ち）、`first_token_ms`、`total_ms` を使います。生成中に他のリクエストへ GPU を譲った時間は `timings.predicted_ms` から除外されます。
+
 ### 生成設定
 
 上流の #44・#47 を含むスケジュールを使います。Q4_K_XL の再符号化経路では、49トークン以上の端数を64刻みで処理します。旧オプションの移行先は[退避一覧](../patches/archive/v0.5.3/README.md)を参照してください。
@@ -87,7 +100,7 @@ mkdir -p work
 python3 tools/summarize-stats.py work/stats.jsonl --top 10
 ```
 
-`--stats-log FILE` は `--cache-stats --dflash-stats-log FILE` と同じです。環境変数は `CITRI_CACHE_STATS=1` と `CITRI_DFLASH_STATS_LOG=FILE` を併用します。既定は無効です。旧形式のログも集計できます。旧形式にない項目は不明として扱います。API 応答は変わりません。別途 `--dflash-stats` を指定した場合も、応答に追加されるのは投機統計だけです。
+`--stats-log FILE` は `--cache-stats --dflash-stats-log FILE` と同じです。環境変数は `CITRI_CACHE_STATS=1` と `CITRI_DFLASH_STATS_LOG=FILE` を併用します。既定は無効です。旧形式のログも集計できます。旧形式にない項目は不明として扱います。キャッシュ診断はサーバー側だけに記録します。投機統計は別途 `--dflash-stats` で応答に追加できます。
 
 JSONL は既存の投機統計に次の情報を加えます（`schema: 2`）。通常は生成1件につき1行です。生成処理で検知した切断やエラーは `finish_reason` が `disconnect` または `error`、`timings` は null になります。生成開始前の入力エラー、生成完了後の配送失敗は捕捉しません。
 
@@ -116,7 +129,25 @@ curl http://127.0.0.1:18653/v1/chat/completions \
   -d '{"model":"muse-glimmer-1.5-30b","temperature":0,"reasoning_effort":"low","max_tokens":512,"messages":[{"role":"user","content":"Pythonで二分探索を実装してください。"}]}'
 ```
 
-`/v1/chat/completions` と `/v1/completions` の応答には、利用中のエンジンを識別するフィールドが含まれます。ストリーミングでは通常のJSONチャンクに同じ情報が付きます。
+### 生成応答の情報量
+
+`--response-info MODE`（環境変数 `CITRI_RESPONSE_INFO`）で `/v1/chat/completions` と `/v1/completions` の両方に付ける追加情報を選びます。既定は `standard` です。
+
+| モード | 通常応答 | ストリーミング（SSE） |
+|---|---|---|
+| `minimal` | Citri 本来の応答。adaptive の識別情報と設定は省略 | 各チャンクから同じ情報を省略 |
+| `standard` | エンジン名、バージョン、リビジョン、`engine_options` | 左記を各チャンクに追加 |
+| `full` | `standard` に `engine_settings` と `generation_settings` を追加 | 詳細設定の追加は終了時のみ |
+
+```bash
+# 通信量を抑え、サーバーには詳細ログを残す
+./serve.sh --parallel 2 --response-info minimal --stats-log work/stats.jsonl
+
+# 応答から設定と投機統計の両方を確認する
+./serve.sh --response-info full --dflash-stats
+```
+
+どのモードでも `model`、`usage`、`timings` の扱いは上流と同じです。`--dflash-stats` の指定は独立しており、`minimal` でも明示すれば投機統計を追加します。サーバーログと単独起動時の `/props` の情報量は変わりません。`engine_settings.response_info` で現在のモードを確認できます。
 
 | フィールド | 内容 |
 |---|---|
@@ -125,10 +156,12 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 | `engine_revision` | ビルド済みの上流エンジンのコミット |
 | `adaptive_revision` | サーバーが参照するadaptiveのGitコミット。Gitで取得できるときのみ表示し、追跡済みファイルに変更がある場合は `-dirty` を付ける |
 | `engine_options` | サーバー起動時に確定した推論オプション |
+| `engine_settings` | 量子化、コンテキスト、GPU スロット、キャッシュ予算などの実行設定 |
+| `generation_settings` | リクエストに適用した生成上限、シード、サンプリング設定など |
 
 既存のモデルID `muse-glimmer-1.5-30b` は引き続き `model` に入ります。単独起動時は `GET /props` でもエンジン情報を確認できます。
 
-`engine_options` は、通常のJSON応答とストリーミングのJSONチャンクで共通です。
+`standard` と `full` で返す `engine_options` の例です。
 
 ```json
 {
@@ -137,7 +170,8 @@ curl http://127.0.0.1:18653/v1/chat/completions \
     "cvec": false,
     "verification_mode": "adaptive",
     "verify_rows": true,
-    "gpu_wait": "auto"
+    "gpu_wait": "auto",
+    "parallel": 1
   }
 }
 ```
@@ -145,9 +179,24 @@ curl http://127.0.0.1:18653/v1/chat/completions \
 - `opt_in` には、`./serve.sh --help` に載る独自パッチを `--opt` と同じ名前で表示します。CLIと環境変数の優先順位を反映した値で、未指定のパッチは `false` です。
 - `verification_mode` は8行に制限する設定で `fixed8`、通常は `adaptive` です。`verify_rows` は行単位の検証カーネルの設定です。
 - `gpu_wait` は上流の待機方針を使う `auto` と、ブロッキング待機に切り替える `blocking` のどちらかです。
-- 制御ベクトルを読み込んだときは `cvec` が `true` になります。単独起動時の `GET /props` には、追加で `cvec` オブジェクトに方式、強度、適用レイヤーの一覧が入ります。
+- 制御ベクトルを読み込んだときは `cvec` が `true` になります。方式、強度、適用レイヤーの一覧は `engine_settings.cvec` で確認できます。単独起動時の `GET /props` は従来の `cvec` も返します。
 
 サーバーはツール呼び出しを返します。ツールはクライアント側で実行します。模擬ツールによる確認では、起動直後のサーバーに対して `python3 tools/bench-agent.py` を実行します。在庫照会、注文追跡、複数商品の合計について、ツール名、引数、最終回答、所要時間、再利用トークン数を確認します。模擬ツールはローカルの固定データを使います。
+
+### 応答から実行設定を確認する
+
+`--response-info full` で起動すると、詳細設定は通常応答の直下に入ります。SSE は `finish_reason` が設定されたチャンクと、`include_usage` 指定時の usage チャンクに入ります。単独起動時の `/props` でも `engine_settings` を取得できます。リクエスト固有の `generation_settings` は生成時だけです。
+
+```bash
+curl -s http://127.0.0.1:18653/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"こんにちは"}],"max_tokens":64}' \
+  | jq '{engine_options,engine_settings,generation_settings}'
+```
+
+- `engine_settings.parallel` は同時進行枠、`gpu_sessions` は GPU 上のセッション枠、`session_bytes` は1枠を最大長まで伸ばした容量（取得できる場合）です。`cache_size_mib` はホスト側のキャッシュ予算です。`time_slice_ms` は交代判定の基準時間です。
+- `quant`、`vision`、`dflash2`、`share_drafter`、`gpu_queue`、`prefill_batch`、`kv` で動作構成を確認できます。`dflash_stats` は応答への投機統計追加の有無、`stats_log` は `off`、`dflash`、`detailed` のいずれかです。保存パスや他リクエストとの一致情報は含みません。
+- `generation_settings.max_tokens` は入力後の残り容量を反映した上限です。`cache_prompt` はキャッシュ再利用の指定で、実際の再利用量は `timings.cache_n` です。`seed` は未指定時にサーバーが選んだ値も含みます。`sampling` は既定値にリクエスト指定を適用した値です。チャットではテンプレートに渡す `reasoning_effort` も表示します。
 
 ## pi-comfy-handoff と併用する
 

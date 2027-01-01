@@ -19,9 +19,11 @@ Start a local Muse Glimmer 1.5 API server.
   --mode adaptive|fixed  DFlash mode (MODE, default adaptive)
   --port PORT           Loopback port 1024–65535 (PORT, default 18653)
   --cpus LIST           CPU affinity for taskset (CPUS, default 2-5)
+  --parallel N          Requests taking turns on the GPU (CITRI_PARALLEL, default 1)
   --context-size N      Maximum context tokens (CONTEXT_SIZE, default 131072)
   --vision MODE         auto, gpu, cpu or off (VISION, default auto)
   --mmproj FILE         Use a specific vision projector (MMPROJ)
+  --response-info MODE   API metadata: minimal, standard (default), full (CITRI_RESPONSE_INFO)
   --dflash-stats        Include speculative decoding stats in final timings (CITRI_DFLASH_STATS=1)
   --dflash-stats-log FILE  Append one JSON line per completion (CITRI_DFLASH_STATS_LOG)
   --stats-log FILE      Log DFlash, request, latency and cache diagnostics (server only)
@@ -112,13 +114,15 @@ while (( $# )); do
         --opt=*)
             apply_opt_list "${1#--opt=}"
             ;;
-        --weights-dir|--quant|--mode|--port|--cpus|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
+        --weights-dir|--quant|--mode|--port|--cpus|--parallel|--response-info|--context-size|--vision|--mmproj|--dflash-stats-log|--stats-log)
             case "$1" in
                 --weights-dir) setting=WEIGHTS_DIR ;;
                 --quant) setting=TARGET_QUANT ;;
                 --mode) setting=MODE ;;
                 --port) setting=PORT ;;
                 --cpus) setting=CPUS ;;
+                --response-info) setting=CITRI_RESPONSE_INFO ;;
+                --parallel) setting=CITRI_PARALLEL ;;
                 --context-size) setting=CONTEXT_SIZE ;;
                 --vision) setting=VISION ;;
                 --mmproj) setting=MMPROJ ;;
@@ -147,6 +151,13 @@ while (( $# )); do
     shift
 done
 
+export CITRI_RESPONSE_INFO=${CITRI_RESPONSE_INFO-standard}
+case "$CITRI_RESPONSE_INFO" in
+    minimal|standard|full) ;;
+    *) argument_error '--response-info must be minimal, standard or full' ;;
+esac
+export CITRI_PARALLEL=${CITRI_PARALLEL-1}
+[[ $CITRI_PARALLEL =~ ^[1-9][0-9]*$ ]] || argument_error '--parallel must be a positive integer'
 export TARGET_QUANT=${TARGET_QUANT:-Q4_K_XL}
 case "$TARGET_QUANT" in
     Q4_K_XL|Q5_K_M|IQ4_XS) ;;

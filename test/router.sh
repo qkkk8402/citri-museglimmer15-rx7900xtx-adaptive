@@ -13,12 +13,15 @@ cp -- "$project_dir/serve.sh" "$launcher_dir/serve.sh"
 cat > "$fixture/bin/node" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s' "$CITRI_PARALLEL" > "$ROUTER_TEST_OUTPUT.parallel"
+printf '%s' "$CITRI_RESPONSE_INFO" > "$ROUTER_TEST_OUTPUT.info"
 printf '%s\0' "$PWD" "$WEIGHTS_DIR" "$MMPROJ" "$PORT" "$CITRI_CVEC" "$CITRI_CVEC_SCALE" "$@" > "$ROUTER_TEST_OUTPUT"
 printf '%s\0' "${CITRI_DFLASH_STATS_LOG:-}" "${CITRI_CACHE_STATS:-}" > "$ROUTER_TEST_OUTPUT.stats"
 printf '%s\0' "${MODE:-}" "${VISION:-}" "${CPUS:-}" "${CONTEXT_SIZE:-}" "$TARGET_QUANT" > "$ROUTER_TEST_OUTPUT.config"
 STUB
 chmod +x "$fixture/bin/node"
 
+unset CITRI_PARALLEL CITRI_RESPONSE_INFO
 export PATH="$fixture/bin:$PATH"
 export ROUTER_TEST_OUTPUT="$fixture/actual"
 export WEIGHTS_DIR='models with spaces'
@@ -44,6 +47,12 @@ check_router() {
 }
 
 check_router 'the beginning' --no-models-autoload "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 1 ]]
+CITRI_PARALLEL=4 check_router 'parallel' --no-models-autoload --parallel 2 "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 2 ]]
+[[ $(<"$ROUTER_TEST_OUTPUT.info") == standard ]]
+CITRI_RESPONSE_INFO=full check_router 'response-info' --no-models-autoload --response-info minimal "${args[@]}"
+[[ $(<"$ROUTER_TEST_OUTPUT.info") == minimal ]]
 check_router 'stats options' --no-models-autoload --stats-log 'local stats.jsonl' "${args[@]}"
 printf '%s\0' "$caller_dir/local stats.jsonl" 1 > "$fixture/stats.expected"
 cmp "$fixture/stats.expected" "$ROUTER_TEST_OUTPUT.stats"
@@ -73,6 +82,14 @@ check_invalid() {
         exit 1
     fi
 }
+check_invalid --response-info
+check_invalid --response-info unknown
+CITRI_RESPONSE_INFO=bad check_invalid
+check_invalid --parallel
+check_invalid --parallel 0
+check_invalid --parallel -2
+check_invalid --parallel 1.5
+CITRI_PARALLEL=bad check_invalid
 check_invalid --cache-stats
 check_invalid --stats-log
 check_invalid --port 65536
@@ -98,6 +115,8 @@ done
 cat > "$fixture/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s' "$CITRI_PARALLEL" > "$ROUTER_TEST_OUTPUT.parallel"
+printf '%s' "$CITRI_RESPONSE_INFO" > "$ROUTER_TEST_OUTPUT.info"
 printf '%s\0' "$PWD" "$MMPROJ" "$PORT" "$VISION" "$CONTEXT_SIZE" "$@" > "$ROUTER_TEST_OUTPUT"
 printf '%s' "$CITRI_MUSE_VERIFY_ROWS" > "$ROUTER_TEST_OUTPUT.switches"
 STUB
@@ -111,6 +130,11 @@ cmp "$fixture/expected" "$ROUTER_TEST_OUTPUT"
 
 (
     unset CITRI_MUSE_VERIFY_ROWS
+    CITRI_RESPONSE_INFO=full CITRI_PARALLEL=3 "$launcher_dir/serve.sh" --weights-dir 'other models'
+    [[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 3 ]]
+    [[ $(<"$ROUTER_TEST_OUTPUT.info") == full ]]
+    "$launcher_dir/serve.sh" --weights-dir 'other models' --parallel 2
+    [[ $(<"$ROUTER_TEST_OUTPUT.parallel") == 2 ]]
     launch=("$launcher_dir/serve.sh" --mode fixed --weights-dir 'other models')
     "${launch[@]}"
     [[ $(<"$ROUTER_TEST_OUTPUT.switches") == 1 ]]

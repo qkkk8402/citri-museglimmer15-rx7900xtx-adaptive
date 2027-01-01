@@ -7,6 +7,11 @@ module AdaptiveEngineOptions
     env['CITRI_XTX_POLL'] == '0'
   end
 
+  def self.sampling(sampler)
+    fields = %i[temperature reasoning_temperature top_k top_p min_p presence_penalty repetition_penalty]
+    fields.to_h { |field| [field, sampler.public_send(field)] }.compact
+  end
+
   # The launcher exports the resolved values from the patch registry.
   def self.snapshot(cvec_enabled:, env: ENV)
     opt_in = env.fetch('CITRI_OPT_IN_STATUS', '').split.to_h do |entry|

@@ -15,6 +15,15 @@ class LocalGlimmer < Citri::Engine::MuseGlimmer15::RX7900XTX
                 kv: {sliding: 'bf16-as-f16', full: 'asymmetric-q4'})
   end
 
+  def engine_settings
+    vision = @images ? (ENV['CITRI_VISION_GPU'] == '1' ? 'gpu' : 'cpu') : 'off'
+    super.merge(@cache.adaptive_settings, quant: ENV.fetch('TARGET_QUANT', 'Q4_K_XL'),
+                dflash2: !!@draft, prefill_batch: MuseGlimmer::RING_SLACK,
+                kv: {sliding: 'bf16-as-f16', full: 'asymmetric-q4'}, vision: vision,
+                time_slice_ms: (Citri::GPULock::SLICE * 1000).round)
+  end
+  private :engine_settings
+
   def call(env)
     path = env['PATH_INFO']
     return super unless %w[/tokenize /apply-template].include?(path)
@@ -75,10 +84,11 @@ backend = ENV.key?('CITRI_VISION_GPU') ? 'gpu (on demand)' : 'cpu'
 warn vision[:vision] ? "vision: #{backend}, #{File.basename(vision[:mmproj])}" : 'vision: off'
 engine = LocalGlimmer.new(recode: ENV.fetch('TARGET_QUANT', 'Q4_K_XL') == 'Q4_K_XL', model: ARGV.fetch(0), draft: ARGV.fetch(1), **vision,
                           model_id: 'muse-glimmer-1.5-30b', context_size: Integer(ENV.fetch('CONTEXT_SIZE', '131072')),
-                          cvec_settings: cvec_settings)
+                          response_info: ENV.fetch('CITRI_RESPONSE_INFO', 'standard'),
+                          parallel: Integer(ENV.fetch('CITRI_PARALLEL', '1'), 10), cvec_settings: cvec_settings)
 begin
   AdaptiveDFlashStats.install(engine)
-  Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: 8) do |server|
+  Rackup::Handler::WEBrick.run(engine, Host: '127.0.0.1', Port: port, AccessLog: [], MaxClients: [8, engine.parallel].max) do |server|
     %w[TERM INT].each { |sig| trap(sig) { server.shutdown } }
     if managed
       IO.open(3, 'w') { |io| io.puts(server.config[:Port]) }
